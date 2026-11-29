@@ -1,6 +1,7 @@
 package com.myworld.sanctuary;
 
 import android.app.AlarmManager;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -9,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.os.Build;
+import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import java.io.File;
@@ -43,8 +45,32 @@ public final class SanctuaryNotificationHelper {
 
     public static final String ACTION_SNOOZE = "com.myworld.sanctuary.ACTION_SNOOZE";
     public static final String ACTION_DISMISS = "com.myworld.sanctuary.ACTION_DISMISS";
+    public static final String ACTION_CLOSE_LOCK_UI = "com.myworld.sanctuary.ACTION_CLOSE_LOCK_UI";
 
     private SanctuaryNotificationHelper() {}
+
+    public static boolean isDeviceLockedOrScreenOff(Context context) {
+        if (context == null) return false;
+        try {
+            KeyguardManager km = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            boolean locked = km != null && km.isKeyguardLocked();
+            boolean screenOff = pm != null && !pm.isInteractive();
+            return locked || screenOff;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static void sendCloseLockUiBroadcast(Context context, int notifId) {
+        if (context == null) return;
+        try {
+            Intent closeIntent = new Intent(ACTION_CLOSE_LOCK_UI);
+            closeIntent.setPackage(context.getPackageName());
+            closeIntent.putExtra(EXTRA_NOTIF_ID, notifId);
+            context.sendBroadcast(closeIntent);
+        } catch (Exception ignored) {}
+    }
 
     public static void ensureChannels(Context context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
@@ -100,6 +126,40 @@ public final class SanctuaryNotificationHelper {
         boolean ongoing,
         boolean showPlayingSymbol
     ) {
+        return buildPlaybackNotification(
+            context,
+            notifId,
+            scheduleId,
+            kind,
+            entityId,
+            title,
+            body,
+            route,
+            snoozeMinutes,
+            ongoing,
+            showPlayingSymbol,
+            false,
+            "",
+            0
+        );
+    }
+
+    public static Notification buildPlaybackNotification(
+        Context context,
+        int notifId,
+        String scheduleId,
+        String kind,
+        String entityId,
+        String title,
+        String body,
+        String route,
+        int snoozeMinutes,
+        boolean ongoing,
+        boolean showPlayingSymbol,
+        boolean useFullScreenLockUi,
+        String soundName,
+        int autoSnoozeCount
+    ) {
         ensureChannels(context);
 
         String channelId = CHANNEL_REMINDERS;
@@ -123,19 +183,48 @@ public final class SanctuaryNotificationHelper {
         PendingIntent contentPi = PendingIntent.getActivity(context, notifId, tapIntent, contentFlags);
 
         boolean isAlarmCategory = "alarm".equals(kind) || "calm".equals(kind);
+        boolean attachFullScreen = useFullScreenLockUi && isAlarmCategory;
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_sanctuary)
             .setColor(Color.parseColor("#9EC5AB"))
             .setContentTitle(displayTitle)
             .setContentText(cleanBody.isEmpty() ? "My World" : cleanBody)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(isAlarmCategory ? NotificationCompat.PRIORITY_MAX : NotificationCompat.PRIORITY_HIGH)
             .setCategory(isAlarmCategory ? NotificationCompat.CATEGORY_ALARM : NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(!attachFullScreen)
             .setContentIntent(contentPi);
+
+        if (attachFullScreen) {
+            Intent lockIntent = new Intent(context, SanctuaryAlarmLockActivity.class);
+            lockIntent.setFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_NO_USER_ACTION
+            );
+            lockIntent.putExtra(EXTRA_SCHEDULE_ID, scheduleId);
+            lockIntent.putExtra(EXTRA_NOTIF_ID, notifId);
+            lockIntent.putExtra(EXTRA_KIND, kind);
+            lockIntent.putExtra(EXTRA_ENTITY_ID, entityId);
+            lockIntent.putExtra(EXTRA_TITLE, title);
+            lockIntent.putExtra(EXTRA_BODY, cleanBody);
+            lockIntent.putExtra(EXTRA_ROUTE, route);
+            lockIntent.putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes);
+            lockIntent.putExtra(EXTRA_SOUND_NAME, soundName != null ? soundName : "");
+            lockIntent.putExtra(EXTRA_AUTO_SNOOZE_COUNT, autoSnoozeCount);
+
+            PendingIntent fullScreenPi = PendingIntent.getActivity(
+                context,
+                notifId * 31 + 3,
+                lockIntent,
+                contentFlags
+            );
+            builder.setFullScreenIntent(fullScreenPi, true);
+        }
 
         if (!cleanBody.isEmpty()) {
             builder.setStyle(new NotificationCompat.BigTextStyle().bigText(cleanBody));

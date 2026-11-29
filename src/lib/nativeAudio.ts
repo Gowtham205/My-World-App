@@ -46,6 +46,7 @@ export interface AudioDiagnostics {
   mediaVolume: number;
   mediaMaxVolume: number;
   canExactAlarms: boolean;
+  canUseFullScreenIntent?: boolean;
   notificationsEnabled: boolean;
 }
 
@@ -81,6 +82,7 @@ interface SanctuaryAudioPluginContract {
   drainPendingEvents(): Promise<{ events: NativeAlertEvent[]; pendingRoute?: AppRoute }>;
   getAudioDiagnostics(): Promise<AudioDiagnostics>;
   openExactAlarmSettings(): Promise<void>;
+  openFullScreenIntentSettings(): Promise<void>;
   exportToDeviceStorage(options: {
     filename: string;
     mimeType: string;
@@ -310,6 +312,15 @@ export async function openNativeExactAlarmSettings(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
     await SanctuaryAudio.openExactAlarmSettings();
+  } catch {
+    // ignore
+  }
+}
+
+export async function openNativeFullScreenIntentSettings(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await SanctuaryAudio.openFullScreenIntentSettings();
   } catch {
     // ignore
   }

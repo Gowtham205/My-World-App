@@ -204,6 +204,7 @@ public class SanctuaryActionReceiver extends BroadcastReceiver {
     }
 
     private static void stopServiceAndClearNotif(Context context, int notifId) {
+        SanctuaryNotificationHelper.sendCloseLockUiBroadcast(context, notifId);
         try {
             Intent stopIntent = new Intent(context, SanctuaryRingtoneService.class);
             stopIntent.setAction(SanctuaryRingtoneService.ACTION_STOP);

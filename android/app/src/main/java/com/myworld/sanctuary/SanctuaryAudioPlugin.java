@@ -202,6 +202,7 @@ public class SanctuaryAudioPlugin extends Plugin {
     public void stopRingtone(PluginCall call) {
         Context context = getContext();
         Integer notifId = call.getInt("notifId");
+        SanctuaryNotificationHelper.sendCloseLockUiBroadcast(context, notifId != null ? notifId : -1);
         try {
             Intent stopIntent = new Intent(context, SanctuaryRingtoneService.class);
             stopIntent.setAction(SanctuaryRingtoneService.ACTION_STOP);
@@ -344,6 +345,11 @@ public class SanctuaryAudioPlugin extends Plugin {
         boolean canExactAlarms = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
             || (alarmManager != null && alarmManager.canScheduleExactAlarms());
         boolean notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled();
+        boolean canUseFullScreenIntent = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            android.app.NotificationManager nm = context.getSystemService(android.app.NotificationManager.class);
+            canUseFullScreenIntent = nm == null || nm.canUseFullScreenIntent();
+        }
 
         JSObject res = new JSObject();
         res.put("mediaVolume", mediaVolume);
@@ -351,6 +357,7 @@ public class SanctuaryAudioPlugin extends Plugin {
         res.put("alarmVolume", alarmVolume);
         res.put("alarmMaxVolume", alarmMaxVolume);
         res.put("canExactAlarms", canExactAlarms);
+        res.put("canUseFullScreenIntent", canUseFullScreenIntent);
         res.put("notificationsEnabled", notificationsEnabled);
         call.resolve(res);
     }
@@ -378,6 +385,26 @@ public class SanctuaryAudioPlugin extends Plugin {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 getContext().startActivity(intent);
             } catch (Exception ignored) {}
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openFullScreenIntentSettings(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+            } catch (Exception ignored) {
+                try {
+                    Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    fallback.setData(Uri.parse("package:" + getContext().getPackageName()));
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(fallback);
+                } catch (Exception ignoredInner) {}
+            }
         }
         call.resolve();
     }

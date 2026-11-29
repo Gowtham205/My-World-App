@@ -75,7 +75,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         try {
             ContextCompat.startForegroundService(context, serviceIntent);
         } catch (Exception e) {
-            // Fallback: show notification immediately and trigger system ringtone if FGS start is restricted
+            boolean useFullScreenLockUi = isAlarmLike && SanctuaryNotificationHelper.isDeviceLockedOrScreenOff(context);
             androidx.core.app.NotificationManagerCompat.from(context).notify(
                 notifId,
                 SanctuaryNotificationHelper.buildPlaybackNotification(
@@ -89,7 +89,10 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                     route,
                     snoozeMinutes,
                     isAlarmLike,
-                    true
+                    true,
+                    useFullScreenLockUi,
+                    soundName,
+                    autoSnoozeCount
                 )
             );
             try {

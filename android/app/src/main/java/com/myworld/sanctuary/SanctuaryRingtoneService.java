@@ -59,6 +59,7 @@ public class SanctuaryRingtoneService extends Service {
 
         String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
+            SanctuaryNotificationHelper.sendCloseLockUiBroadcast(this, currentNotifId);
             stopPlaybackAndRelease();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE);
@@ -85,9 +86,11 @@ public class SanctuaryRingtoneService extends Service {
 
         String soundId = nonNull(intent.getStringExtra(SanctuaryNotificationHelper.EXTRA_SOUND_ID), "builtin:sanctuary-chime");
         String soundPath = nonNull(intent.getStringExtra(SanctuaryNotificationHelper.EXTRA_SOUND_PATH), "");
+        String soundName = nonNull(intent.getStringExtra(SanctuaryNotificationHelper.EXTRA_SOUND_NAME), "Sanctuary Chime");
 
         boolean isAlarmLike = "alarm".equals(currentKind) || "calm".equals(currentKind);
         boolean isReminder = "reminder".equals(currentKind);
+        boolean useFullScreenLockUi = isAlarmLike && SanctuaryNotificationHelper.isDeviceLockedOrScreenOff(this);
         Notification notification = SanctuaryNotificationHelper.buildPlaybackNotification(
             this,
             currentNotifId,
@@ -99,7 +102,10 @@ public class SanctuaryRingtoneService extends Service {
             currentRoute,
             currentSnoozeMinutes,
             isAlarmLike,
-            isAlarmLike || isReminder
+            isAlarmLike || isReminder,
+            useFullScreenLockUi,
+            soundName,
+            currentAutoSnoozeCount
         );
 
         try {
@@ -311,6 +317,7 @@ public class SanctuaryRingtoneService extends Service {
 
     @Override
     public void onDestroy() {
+        SanctuaryNotificationHelper.sendCloseLockUiBroadcast(this, currentNotifId);
         stopPlaybackAndRelease();
         super.onDestroy();
     }

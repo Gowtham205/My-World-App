@@ -34,6 +34,7 @@ import {
 import {
   getNativeAudioDiagnostics,
   openNativeExactAlarmSettings,
+  openNativeFullScreenIntentSettings,
   type AudioDiagnostics,
 } from '../lib/nativeAudio';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -559,12 +560,15 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
         </button>
       </header>
 
-      {diagnostics && (!diagnostics.canExactAlarms || diagnostics.alarmVolume === 0) && (
+      {diagnostics &&
+        (!diagnostics.canExactAlarms ||
+          diagnostics.canUseFullScreenIntent === false ||
+          diagnostics.alarmVolume === 0) && (
         <div
           role="status"
           className="rounded-2xl bg-[#FDF4EB] dark:bg-[#261D17] border border-[#F2B8A2]/45 px-4 py-3 text-xs text-[#913B22] dark:text-[#F5C1AD] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
         >
-          <div className="space-y-0.5">
+          <div className="space-y-1">
             {diagnostics.alarmVolume === 0 && (
               <p className="font-medium">
                 Phone Alarm volume is currently muted. Turn up Android Alarm volume so alarms, reminders, and Event Calm alerts ring clearly (independent of Media volume).
@@ -575,16 +579,32 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                 Exact Alarms permission is disabled in Android settings—enable it so alarms ring right on time when the screen is off.
               </p>
             )}
+            {diagnostics.canUseFullScreenIntent === false && (
+              <p className="font-medium">
+                Full-screen lock-screen alarm permission is turned off in Android settings—enable it so ringing alarms appear directly over your lock screen with Snooze &amp; Dismiss.
+              </p>
+            )}
           </div>
-          {!diagnostics.canExactAlarms && (
-            <button
-              type="button"
-              onClick={() => void openNativeExactAlarmSettings()}
-              className="min-h-[38px] px-3.5 rounded-xl bg-[#F2B8A2] text-[#0F1115] text-xs font-semibold whitespace-nowrap shrink-0 self-start sm:self-center"
-            >
-              Allow Exact Alarms
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+            {!diagnostics.canExactAlarms && (
+              <button
+                type="button"
+                onClick={() => void openNativeExactAlarmSettings()}
+                className="min-h-[38px] px-3.5 rounded-xl bg-[#F2B8A2] text-[#0F1115] text-xs font-semibold whitespace-nowrap"
+              >
+                Allow Exact Alarms
+              </button>
+            )}
+            {diagnostics.canUseFullScreenIntent === false && (
+              <button
+                type="button"
+                onClick={() => void openNativeFullScreenIntentSettings()}
+                className="min-h-[38px] px-3.5 rounded-xl bg-[#9EC5AB] text-[#0F1115] text-xs font-semibold whitespace-nowrap"
+              >
+                Allow Lock-Screen Alarms
+              </button>
+            )}
+          </div>
         </div>
       )}
 
