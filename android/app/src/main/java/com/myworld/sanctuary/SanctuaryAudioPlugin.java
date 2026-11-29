@@ -171,6 +171,7 @@ public class SanctuaryAudioPlugin extends Plugin {
         serviceIntent.putExtra(SanctuaryNotificationHelper.EXTRA_AUTO_SNOOZE_COUNT, autoSnoozeCount);
 
         boolean isAlarmLike = "alarm".equals(kind) || "calm".equals(kind);
+        boolean useFullScreenLockUi = isAlarmLike && SanctuaryNotificationHelper.isDeviceLockedOrScreenOff(context);
 
         try {
             ContextCompat.startForegroundService(context, serviceIntent);
@@ -188,8 +189,27 @@ public class SanctuaryAudioPlugin extends Plugin {
                     route,
                     snoozeMinutes,
                     isAlarmLike,
-                    true
+                    true,
+                    useFullScreenLockUi,
+                    soundName,
+                    autoSnoozeCount
                 )
+            );
+        }
+
+        if (useFullScreenLockUi) {
+            SanctuaryNotificationHelper.launchLockScreenAlarmUi(
+                context,
+                notifId,
+                scheduleId,
+                kind,
+                entityId,
+                title,
+                body,
+                route,
+                snoozeMinutes,
+                soundName,
+                autoSnoozeCount
             );
         }
 

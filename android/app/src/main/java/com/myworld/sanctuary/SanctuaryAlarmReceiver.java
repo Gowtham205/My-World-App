@@ -71,11 +71,11 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         serviceIntent.putExtra(SanctuaryNotificationHelper.EXTRA_AUTO_SNOOZE_COUNT, autoSnoozeCount);
 
         boolean isAlarmLike = "alarm".equals(kind) || "calm".equals(kind);
+        boolean useFullScreenLockUi = isAlarmLike && SanctuaryNotificationHelper.isDeviceLockedOrScreenOff(context);
 
         try {
             ContextCompat.startForegroundService(context, serviceIntent);
         } catch (Exception e) {
-            boolean useFullScreenLockUi = isAlarmLike && SanctuaryNotificationHelper.isDeviceLockedOrScreenOff(context);
             androidx.core.app.NotificationManagerCompat.from(context).notify(
                 notifId,
                 SanctuaryNotificationHelper.buildPlaybackNotification(
@@ -116,6 +116,22 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                     }
                 }
             } catch (Exception ignored) {}
+        }
+
+        if (useFullScreenLockUi) {
+            SanctuaryNotificationHelper.launchLockScreenAlarmUi(
+                context,
+                notifId,
+                scheduleId,
+                kind,
+                entityId,
+                title,
+                body,
+                route,
+                snoozeMinutes,
+                soundName,
+                autoSnoozeCount
+            );
         }
 
         try {

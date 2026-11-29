@@ -804,36 +804,98 @@ export function App() {
   useEffect(() => {
     if (!ready || !Capacitor.isNativePlatform()) return;
     let active = true;
+    let midnightTimer: number | null = null;
 
-    const applySensorSteps = (todaySteps: number, available: boolean, permGranted?: boolean) => {
+    const applySensorSteps = (
+      todaySteps: number,
+      available: boolean,
+      permGranted?: boolean,
+      dateStr?: string
+    ) => {
       if (!active) return;
       setNativeStepStatus((prev) => ({
         sensorAvailable: available,
         permissionGranted: permGranted ?? prev.permissionGranted,
       }));
+      const targetDate = dateStr || getTodayStr();
+      const currentMap = getDailyStepsByDate();
+      const hasEntry = Object.prototype.hasOwnProperty.call(currentMap, targetDate);
+      const currentStored = currentMap[targetDate] || 0;
+
       if (todaySteps > 0) {
-        const today = getTodayStr();
-        const currentStored = getDailyStepsByDate()[today] || 0;
         const merged = Math.max(currentStored, todaySteps);
-        if (merged !== currentStored) {
-          const updatedMap = saveDailyStepsForDate(today, merged);
+        if (merged !== currentStored || !hasEntry) {
+          const updatedMap = saveDailyStepsForDate(targetDate, merged);
           setDailyStepsByDate(updatedMap);
           checkAndDispatchStepMilestones(merged);
         }
+      } else if (!hasEntry) {
+        const updatedMap = saveDailyStepsForDate(targetDate, 0);
+        setDailyStepsByDate(updatedMap);
       }
     };
 
-    void getNativeStepStatus().then((status) => {
-      applySensorSteps(status.todaySteps, status.sensorAvailable, status.permissionGranted);
-    });
+    const refreshSteps = () => {
+      void getNativeStepStatus().then((status) => {
+        applySensorSteps(
+          status.todaySteps,
+          status.sensorAvailable,
+          status.permissionGranted,
+          status.date
+        );
+      });
+    };
+
+    const scheduleMidnightRefresh = () => {
+      if (midnightTimer !== null) {
+        window.clearTimeout(midnightTimer);
+      }
+      const now = new Date();
+      const nextMidnight = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + 1,
+        0,
+        0,
+        7,
+        0
+      );
+      const delay = Math.max(1000, nextMidnight.getTime() - now.getTime());
+      midnightTimer = window.setTimeout(() => {
+        if (!active) return;
+        refreshSteps();
+        scheduleMidnightRefresh();
+      }, delay);
+    };
+
+    refreshSteps();
+    scheduleMidnightRefresh();
 
     const detach = attachNativeStepsListener((ev) => {
-      applySensorSteps(ev.todaySteps, ev.sensorAvailable, true);
+      applySensorSteps(ev.todaySteps, ev.sensorAvailable, true, ev.date);
     });
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshSteps();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const appStateHandle = CapApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        refreshSteps();
+      }
+    }).catch(() => null);
 
     return () => {
       active = false;
+      if (midnightTimer !== null) {
+        window.clearTimeout(midnightTimer);
+      }
       detach();
+      document.removeEventListener('visibilitychange', handleVisibility);
+      void appStateHandle.then((h) => h?.remove());
     };
   }, [ready, checkAndDispatchStepMilestones]);
 
@@ -947,13 +1009,18 @@ export function App() {
       sensorAvailable: status.sensorAvailable,
       permissionGranted: status.permissionGranted,
     });
+    const targetDate = status.date || getTodayStr();
+    const currentMap = getDailyStepsByDate();
+    const hasEntry = Object.prototype.hasOwnProperty.call(currentMap, targetDate);
     if (status.todaySteps > 0) {
-      const today = getTodayStr();
-      const currentStored = getDailyStepsByDate()[today] || 0;
+      const currentStored = currentMap[targetDate] || 0;
       const merged = Math.max(currentStored, status.todaySteps);
-      const updatedMap = saveDailyStepsForDate(today, merged);
+      const updatedMap = saveDailyStepsForDate(targetDate, merged);
       setDailyStepsByDate(updatedMap);
       checkAndDispatchStepMilestones(merged);
+    } else if (!hasEntry) {
+      const updatedMap = saveDailyStepsForDate(targetDate, 0);
+      setDailyStepsByDate(updatedMap);
     }
   }, [checkAndDispatchStepMilestones]);
 

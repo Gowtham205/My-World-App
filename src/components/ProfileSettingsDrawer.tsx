@@ -753,31 +753,27 @@ export const ProfileSettingsDrawer: React.FC<ProfileSettingsDrawerProps> = ({
               className="hidden"
             />
 
-            <button
-              type="button"
-              disabled={exporting || importing}
-              onClick={() => void handleExportBackup()}
-              className="w-full min-h-[44px] px-3.5 rounded-2xl bg-white/90 dark:bg-[#1D212A] hover:bg-white dark:hover:bg-white/[0.06] disabled:opacity-60 border border-slate-900/[0.07] dark:border-white/[0.06] flex items-center justify-between text-xs font-medium text-[#111827] dark:text-[#F1F3F6]"
-            >
-              <span className="flex items-center gap-2.5">
-                <Download className="w-4 h-4 text-[#2E6B48] dark:text-[#9EC5AB]" />
-                {exporting ? 'Saving Backup...' : 'Export Local Backup (.json)'}
-              </span>
-              <span className="text-[#5B6472] dark:text-[#98A2B3]">Download</span>
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={exporting || importing}
+                onClick={() => void handleExportBackup()}
+                className="min-h-[40px] px-2.5 py-2 rounded-xl bg-white/90 dark:bg-[#1D212A] hover:bg-white dark:hover:bg-white/[0.06] disabled:opacity-60 border border-slate-900/[0.07] dark:border-white/[0.06] flex items-center justify-center gap-1.5 text-[11px] sm:text-xs font-semibold text-[#2E6B48] dark:text-[#9EC5AB] whitespace-nowrap min-w-0"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{exporting ? 'Saving...' : 'Export (.json)'}</span>
+              </button>
 
-            <button
-              type="button"
-              disabled={exporting || importing}
-              onClick={() => importInputRef.current?.click()}
-              className="w-full min-h-[44px] px-3.5 rounded-2xl bg-white/90 dark:bg-[#1D212A] hover:bg-white dark:hover:bg-white/[0.06] disabled:opacity-60 border border-slate-900/[0.07] dark:border-white/[0.06] flex items-center justify-between text-xs font-medium text-[#111827] dark:text-[#F1F3F6]"
-            >
-              <span className="flex items-center gap-2.5">
-                <Upload className="w-4 h-4 text-[#1E5F8A] dark:text-[#9BC4E2]" />
-                {importing ? 'Restoring Backup...' : 'Import Local Backup (.json)'}
-              </span>
-              <span className="text-[#5B6472] dark:text-[#98A2B3]">Restore</span>
-            </button>
+              <button
+                type="button"
+                disabled={exporting || importing}
+                onClick={() => importInputRef.current?.click()}
+                className="min-h-[40px] px-2.5 py-2 rounded-xl bg-white/90 dark:bg-[#1D212A] hover:bg-white dark:hover:bg-white/[0.06] disabled:opacity-60 border border-slate-900/[0.07] dark:border-white/[0.06] flex items-center justify-center gap-1.5 text-[11px] sm:text-xs font-semibold text-[#1E5F8A] dark:text-[#9BC4E2] whitespace-nowrap min-w-0"
+              >
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{importing ? 'Restoring...' : 'Import (.json)'}</span>
+              </button>
+            </div>
 
             {pendingImport && (
               <BackupRestorePreviewCard

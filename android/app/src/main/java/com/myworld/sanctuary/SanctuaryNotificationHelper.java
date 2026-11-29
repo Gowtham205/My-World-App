@@ -54,12 +54,79 @@ public final class SanctuaryNotificationHelper {
         try {
             KeyguardManager km = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
             PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
-            boolean locked = km != null && km.isKeyguardLocked();
+            boolean locked = km != null && (km.isKeyguardLocked() || km.isDeviceLocked());
             boolean screenOff = pm != null && !pm.isInteractive();
             return locked || screenOff;
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    public static Intent buildLockScreenIntent(
+        Context context,
+        int notifId,
+        String scheduleId,
+        String kind,
+        String entityId,
+        String title,
+        String body,
+        String route,
+        int snoozeMinutes,
+        String soundName,
+        int autoSnoozeCount
+    ) {
+        String cleanBody = body != null ? body.trim() : "";
+        Intent lockIntent = new Intent(context, SanctuaryAlarmLockActivity.class);
+        lockIntent.setFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_NO_USER_ACTION
+                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+        );
+        lockIntent.putExtra(EXTRA_SCHEDULE_ID, scheduleId != null ? scheduleId : "manual");
+        lockIntent.putExtra(EXTRA_NOTIF_ID, notifId);
+        lockIntent.putExtra(EXTRA_KIND, kind != null ? kind : "alarm");
+        lockIntent.putExtra(EXTRA_ENTITY_ID, entityId != null ? entityId : "");
+        lockIntent.putExtra(EXTRA_TITLE, title != null ? title : "My World");
+        lockIntent.putExtra(EXTRA_BODY, cleanBody);
+        lockIntent.putExtra(EXTRA_ROUTE, route != null ? route : "alarms");
+        lockIntent.putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes > 0 ? snoozeMinutes : 5);
+        lockIntent.putExtra(EXTRA_SOUND_NAME, soundName != null ? soundName : "");
+        lockIntent.putExtra(EXTRA_AUTO_SNOOZE_COUNT, Math.max(0, autoSnoozeCount));
+        return lockIntent;
+    }
+
+    public static void launchLockScreenAlarmUi(
+        Context context,
+        int notifId,
+        String scheduleId,
+        String kind,
+        String entityId,
+        String title,
+        String body,
+        String route,
+        int snoozeMinutes,
+        String soundName,
+        int autoSnoozeCount
+    ) {
+        if (context == null) return;
+        try {
+            Intent lockIntent = buildLockScreenIntent(
+                context,
+                notifId,
+                scheduleId,
+                kind,
+                entityId,
+                title,
+                body,
+                route,
+                snoozeMinutes,
+                soundName,
+                autoSnoozeCount
+            );
+            context.startActivity(lockIntent);
+        } catch (Exception ignored) {}
     }
 
     public static void sendCloseLockUiBroadcast(Context context, int notifId) {
@@ -193,29 +260,26 @@ public final class SanctuaryNotificationHelper {
             .setPriority(isAlarmCategory ? NotificationCompat.PRIORITY_MAX : NotificationCompat.PRIORITY_HIGH)
             .setCategory(isAlarmCategory ? NotificationCompat.CATEGORY_ALARM : NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing)
             .setOnlyAlertOnce(!attachFullScreen)
             .setContentIntent(contentPi);
 
         if (attachFullScreen) {
-            Intent lockIntent = new Intent(context, SanctuaryAlarmLockActivity.class);
-            lockIntent.setFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_NO_USER_ACTION
+            Intent lockIntent = buildLockScreenIntent(
+                context,
+                notifId,
+                scheduleId,
+                kind,
+                entityId,
+                title,
+                cleanBody,
+                route,
+                snoozeMinutes,
+                soundName,
+                autoSnoozeCount
             );
-            lockIntent.putExtra(EXTRA_SCHEDULE_ID, scheduleId);
-            lockIntent.putExtra(EXTRA_NOTIF_ID, notifId);
-            lockIntent.putExtra(EXTRA_KIND, kind);
-            lockIntent.putExtra(EXTRA_ENTITY_ID, entityId);
-            lockIntent.putExtra(EXTRA_TITLE, title);
-            lockIntent.putExtra(EXTRA_BODY, cleanBody);
-            lockIntent.putExtra(EXTRA_ROUTE, route);
-            lockIntent.putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes);
-            lockIntent.putExtra(EXTRA_SOUND_NAME, soundName != null ? soundName : "");
-            lockIntent.putExtra(EXTRA_AUTO_SNOOZE_COUNT, autoSnoozeCount);
 
             PendingIntent fullScreenPi = PendingIntent.getActivity(
                 context,

@@ -10,5 +10,6 @@ public class SanctuaryBootReceiver extends BroadcastReceiver {
         if (intent == null) return;
         SanctuaryNotificationHelper.ensureChannels(context);
         SanctuaryNotificationHelper.rescheduleAllFromStore(context);
+        SanctuaryStepsPlugin.scheduleNextMidnightSnapshot(context);
     }
 }

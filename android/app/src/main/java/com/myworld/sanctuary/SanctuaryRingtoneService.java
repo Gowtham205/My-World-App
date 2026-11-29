@@ -31,6 +31,12 @@ public class SanctuaryRingtoneService extends Service {
     private MediaPlayer mediaPlayer;
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
+    private boolean legacyAudioFocusHeld = false;
+    private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+            stopPlaybackAndRelease();
+        }
+    };
     private PowerManager.WakeLock wakeLock;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable autoStopRunnable;
@@ -91,6 +97,12 @@ public class SanctuaryRingtoneService extends Service {
         boolean isAlarmLike = "alarm".equals(currentKind) || "calm".equals(currentKind);
         boolean isReminder = "reminder".equals(currentKind);
         boolean useFullScreenLockUi = isAlarmLike && SanctuaryNotificationHelper.isDeviceLockedOrScreenOff(this);
+
+        // Request exclusive transient focus BEFORE posting lock-screen overlay/notification so
+        // active music players pause cleanly and release lock-screen media focus immediately.
+        stopMediaPlayerOnly();
+        requestAlarmAudioFocus(currentKind);
+
         Notification notification = SanctuaryNotificationHelper.buildPlaybackNotification(
             this,
             currentNotifId,
@@ -122,6 +134,22 @@ public class SanctuaryRingtoneService extends Service {
             NotificationManagerCompat.from(this).notify(currentNotifId, notification);
         }
 
+        if (useFullScreenLockUi) {
+            SanctuaryNotificationHelper.launchLockScreenAlarmUi(
+                this,
+                currentNotifId,
+                currentScheduleId,
+                currentKind,
+                currentEntityId,
+                currentTitle,
+                currentBody,
+                currentRoute,
+                currentSnoozeMinutes,
+                soundName,
+                currentAutoSnoozeCount
+            );
+        }
+
         acquireWakeLock();
         startAudio(soundId, soundPath, currentKind);
         return START_NOT_STICKY;
@@ -147,40 +175,69 @@ public class SanctuaryRingtoneService extends Service {
         wakeLock = null;
     }
 
-    private void startAudio(String soundId, String soundPath, String kind) {
-        stopPlaybackAndRelease();
-
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        // Route alarms, reminders, and calm prompts over Android's dedicated Alarm stream (USAGE_ALARM)
-        // so lowering or muting Media volume never silences scheduled alerts.
-        AudioAttributes attrs = new AudioAttributes.Builder()
+    private AudioAttributes buildAlarmAudioAttributes() {
+        return new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build();
+    }
+
+    private void requestAlarmAudioFocus(String kind) {
+        if (audioManager == null) {
+            audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        }
+        if (audioManager == null) return;
+
+        abandonAlarmAudioFocus();
 
         boolean isAlarmLike = "alarm".equals(kind) || "calm".equals(kind);
+        int focusGain = isAlarmLike
+            ? AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+            : AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK;
 
-        if (audioManager != null) {
-            int focusGain = isAlarmLike
-                ? AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-                : AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest = new AudioFocusRequest.Builder(focusGain)
-                    .setAudioAttributes(attrs)
-                    .setOnAudioFocusChangeListener(focusChange -> {
-                        // Keep ringing through transient ducks; stop on permanent focus loss
-                        if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
-                            stopPlaybackAndRelease();
-                        }
-                    })
-                    .build();
-                audioManager.requestAudioFocus(audioFocusRequest);
-            } else {
-                @SuppressWarnings("deprecation")
-                int ignored = audioManager.requestAudioFocus(null, AudioManager.STREAM_ALARM, focusGain);
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            AudioAttributes attrs = buildAlarmAudioAttributes();
+            audioFocusRequest = new AudioFocusRequest.Builder(focusGain)
+                .setAudioAttributes(attrs)
+                .setWillPauseWhenDucked(true)
+                .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener(focusChangeListener)
+                .build();
+            audioManager.requestAudioFocus(audioFocusRequest);
+        } else {
+            @SuppressWarnings("deprecation")
+            int result = audioManager.requestAudioFocus(
+                focusChangeListener,
+                AudioManager.STREAM_ALARM,
+                focusGain
+            );
+            legacyAudioFocusHeld = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
         }
+    }
 
+    private void abandonAlarmAudioFocus() {
+        if (audioManager == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest != null) {
+                try {
+                    audioManager.abandonAudioFocusRequest(audioFocusRequest);
+                } catch (Exception ignored) {}
+                audioFocusRequest = null;
+            }
+        } else if (legacyAudioFocusHeld) {
+            try {
+                @SuppressWarnings("deprecation")
+                int ignored = audioManager.abandonAudioFocus(focusChangeListener);
+            } catch (Exception ignored) {}
+            legacyAudioFocusHeld = false;
+        }
+    }
+
+    private void startAudio(String soundId, String soundPath, String kind) {
+        stopMediaPlayerOnly();
+
+        AudioAttributes attrs = buildAlarmAudioAttributes();
+        boolean isAlarmLike = "alarm".equals(kind) || "calm".equals(kind);
         boolean shouldLoop = isAlarmLike || "reminder".equals(kind);
 
         try {
@@ -290,7 +347,7 @@ public class SanctuaryRingtoneService extends Service {
         handler.postDelayed(autoStopRunnable, maxMs);
     }
 
-    private void stopPlaybackAndRelease() {
+    private void stopMediaPlayerOnly() {
         if (autoStopRunnable != null) {
             handler.removeCallbacks(autoStopRunnable);
             autoStopRunnable = null;
@@ -306,12 +363,11 @@ public class SanctuaryRingtoneService extends Service {
             } catch (Exception ignored) {}
             mediaPlayer = null;
         }
-        if (audioManager != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
-                audioManager.abandonAudioFocusRequest(audioFocusRequest);
-                audioFocusRequest = null;
-            }
-        }
+    }
+
+    private void stopPlaybackAndRelease() {
+        stopMediaPlayerOnly();
+        abandonAlarmAudioFocus();
         releaseWakeLock();
     }
 

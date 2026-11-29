@@ -426,7 +426,7 @@ export const ExploreHubView: React.FC<ExploreHubViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:flex sm:items-center shrink-0">
           <input
             ref={importInputRef}
             type="file"
@@ -438,19 +438,19 @@ export const ExploreHubView: React.FC<ExploreHubViewProps> = ({
             type="button"
             disabled={exporting || importing}
             onClick={() => void handleExportBackup()}
-            className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-[#ECF7F0] to-[#F7FBFE] dark:from-[#17231F] dark:to-[#171E28] hover:opacity-90 disabled:opacity-60 border border-[#9EC5AB]/45 dark:border-[#9EC5AB]/25 text-xs font-semibold text-[#245A3B] dark:text-[#9EC5AB] flex items-center justify-center gap-2 transition-opacity whitespace-nowrap"
+            className="min-h-[40px] px-2.5 sm:px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#ECF7F0] to-[#F7FBFE] dark:from-[#17231F] dark:to-[#171E28] hover:opacity-90 disabled:opacity-60 border border-[#9EC5AB]/45 dark:border-[#9EC5AB]/25 text-[11px] sm:text-xs font-semibold text-[#245A3B] dark:text-[#9EC5AB] flex items-center justify-center gap-1.5 transition-opacity whitespace-nowrap min-w-0"
           >
-            <Download className="w-4 h-4" />
-            {exporting ? 'Exporting...' : 'Export Backup (.json)'}
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{exporting ? 'Exporting...' : 'Export (.json)'}</span>
           </button>
           <button
             type="button"
             disabled={exporting || importing}
             onClick={() => importInputRef.current?.click()}
-            className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-[#EDF5FB] to-[#F4F0FA] dark:from-[#16202C] dark:to-[#1D1A2B] hover:opacity-90 disabled:opacity-60 border border-[#9BC4E2]/45 dark:border-[#9BC4E2]/25 text-xs font-semibold text-[#1E5F8A] dark:text-[#9BC4E2] flex items-center justify-center gap-2 transition-opacity whitespace-nowrap"
+            className="min-h-[40px] px-2.5 sm:px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#EDF5FB] to-[#F4F0FA] dark:from-[#16202C] dark:to-[#1D1A2B] hover:opacity-90 disabled:opacity-60 border border-[#9BC4E2]/45 dark:border-[#9BC4E2]/25 text-[11px] sm:text-xs font-semibold text-[#1E5F8A] dark:text-[#9BC4E2] flex items-center justify-center gap-1.5 transition-opacity whitespace-nowrap min-w-0"
           >
-            <Upload className="w-4 h-4" />
-            Import Backup (.json)
+            <Upload className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{importing ? 'Importing...' : 'Import (.json)'}</span>
           </button>
         </div>
       </header>
