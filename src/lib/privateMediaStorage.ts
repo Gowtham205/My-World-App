@@ -10,7 +10,7 @@ const CHUNK_BYTE_SIZE = 512 * 1023;
 
 let nomediaEnsured = false;
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   const blockSize = 0x8000;
   let binary = '';
@@ -21,7 +21,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-function base64ToUint8Array(base64: string): Uint8Array {
+export function base64ToUint8Array(base64: string): Uint8Array {
   const clean = base64.includes(',') ? base64.split(',')[1] || '' : base64;
   const binary = atob(clean);
   const len = binary.length;
@@ -224,6 +224,102 @@ export async function deletePrivateMediaFile(item?: PrivateMediaItem): Promise<v
   } catch {
     // Ignore missing file errors on deletion
   }
+}
+
+export async function readPrivateMediaBytes(item: PrivateMediaItem): Promise<Uint8Array | null> {
+  if (Capacitor.isNativePlatform() && item.storagePath) {
+    try {
+      const { uri } = await Filesystem.getUri({
+        directory: Directory.Data,
+        path: item.storagePath,
+      });
+      const response = await fetch(Capacitor.convertFileSrc(uri));
+      if (response.ok) {
+        const buf = await response.arrayBuffer();
+        return new Uint8Array(buf);
+      }
+    } catch {
+      // Fall back to Filesystem.readFile below
+    }
+
+    try {
+      const result = await Filesystem.readFile({
+        directory: Directory.Data,
+        path: item.storagePath,
+      });
+      if (typeof result.data === 'string') {
+        return base64ToUint8Array(result.data);
+      }
+      if (result.data instanceof Blob) {
+        const buf = await result.data.arrayBuffer();
+        return new Uint8Array(buf);
+      }
+    } catch {
+      // Fall back to item.blob below
+    }
+  }
+
+  if (item.blob) {
+    try {
+      const buf = await item.blob.arrayBuffer();
+      return new Uint8Array(buf);
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+export async function restorePrivateMediaFromBytes(
+  meta: {
+    id: string;
+    albumId: string;
+    name: string;
+    mimeType: string;
+    kind: 'image' | 'video';
+    sizeBytes: number;
+    createdAt: string;
+  },
+  bytes: Uint8Array
+): Promise<PrivateMediaItem> {
+  const safeBytes = new Uint8Array(bytes.byteLength);
+  safeBytes.set(bytes);
+  const ownedBlob = new Blob([safeBytes.buffer], {
+    type: meta.mimeType || (meta.kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+  });
+
+  if (Capacitor.isNativePlatform()) {
+    const safeId = meta.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const storagePath = `${MEDIA_DIR}/${safeId}.mwm`;
+    try {
+      const virtualFile = new File([ownedBlob], meta.name, { type: ownedBlob.type });
+      await writeChunkedToNativePrivateStorage(virtualFile, storagePath);
+      return {
+        id: meta.id,
+        albumId: meta.albumId,
+        name: meta.name,
+        mimeType: ownedBlob.type,
+        kind: meta.kind,
+        sizeBytes: bytes.byteLength || meta.sizeBytes,
+        storagePath,
+        createdAt: meta.createdAt,
+      };
+    } catch {
+      // Fallback below: keep Blob directly in IndexedDB
+    }
+  }
+
+  return {
+    id: meta.id,
+    albumId: meta.albumId,
+    name: meta.name,
+    mimeType: ownedBlob.type,
+    kind: meta.kind,
+    sizeBytes: bytes.byteLength || meta.sizeBytes,
+    blob: ownedBlob,
+    createdAt: meta.createdAt,
+  };
 }
 
 function ensureExtensionForMedia(name: string, kind: 'image' | 'video', mimeType: string): string {

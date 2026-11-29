@@ -19,16 +19,24 @@ import {
   PhoneCall,
   Quote,
   Shield,
+  Upload,
   Wind,
 } from 'lucide-react';
 import type { AppRoute } from '../types/sanctuary';
-import { exportLocalBackupJson } from '../lib/storage';
+import {
+  exportFullSanctuaryBackup,
+  importSanctuaryBackup,
+  validateAndParseBackupFile,
+  type BackupSummaryCounts,
+  type ValidatedSanctuaryBackup,
+} from '../lib/backup';
 import { exportToDevicePublicStorage } from '../lib/nativeAudio';
 import {
   checkGeminiBackendStatus,
   hasGoogleMapsKey,
   isNativeWithoutBackend,
 } from '../lib/api';
+import { BackupRestorePreviewCard } from '../components/BackupRestorePreviewCard';
 
 interface ExploreHubViewProps {
   counts: {
@@ -46,6 +54,7 @@ interface ExploreHubViewProps {
     todaySteps?: number;
   };
   onNavigate: (route: AppRoute) => void;
+  onBackupRestored?: () => Promise<void>;
 }
 
 type PastelTone = 'sage' | 'lavender' | 'sky' | 'peach' | 'rose' | 'honey';
@@ -101,8 +110,24 @@ interface ModuleTile {
   futureUpdate?: boolean;
 }
 
-export const ExploreHubView: React.FC<ExploreHubViewProps> = ({ counts, onNavigate }) => {
-  const [exportStatus, setExportStatus] = useState('');
+export const ExploreHubView: React.FC<ExploreHubViewProps> = ({
+  counts,
+  onNavigate,
+  onBackupRestored,
+}) => {
+  const [backupNotice, setBackupNotice] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{
+    filename: string;
+    backup: ValidatedSanctuaryBackup;
+    summary: BackupSummaryCounts;
+    hasVaultPinConflictForMerge: boolean;
+  } | null>(null);
+  const importInputRef = React.useRef<HTMLInputElement>(null);
   const [aiAvailable, setAiAvailable] = useState<boolean>(() => !isNativeWithoutBackend());
   const mapsAvailable = hasGoogleMapsKey();
 
@@ -292,9 +317,10 @@ export const ExploreHubView: React.FC<ExploreHubViewProps> = ({ counts, onNaviga
   ];
 
   const handleExportBackup = async () => {
+    setExporting(true);
+    setBackupNotice(null);
     try {
-      const json = await exportLocalBackupJson();
-      const filename = `my-world-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const { json, filename, skippedMediaCount } = await exportFullSanctuaryBackup();
       const res = await exportToDevicePublicStorage({
         filename,
         mimeType: 'application/json',
@@ -302,14 +328,89 @@ export const ExploreHubView: React.FC<ExploreHubViewProps> = ({ counts, onNaviga
         textContent: json,
       });
       if (res.ok) {
-        setExportStatus(
-          `Local backup saved to ${res.displayPath} (Vault remains AES-256 encrypted).`
-        );
+        const mediaNote =
+          skippedMediaCount > 0
+            ? ` (${skippedMediaCount} large media file${skippedMediaCount === 1 ? '' : 's'} omitted to stay under the 16 MB backup limit.)`
+            : '';
+        setBackupNotice({
+          ok: true,
+          message: `Full backup saved to ${res.displayPath}. Vault secrets stay AES-256 encrypted.${mediaNote}`,
+        });
       } else {
-        setExportStatus(res.error || 'Could not export backup.');
+        setBackupNotice({
+          ok: false,
+          message: res.error || 'Could not export backup.',
+        });
       }
     } catch {
-      setExportStatus('Could not export backup.');
+      setBackupNotice({
+        ok: false,
+        message: 'Could not generate local backup.',
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setBackupNotice(null);
+    setPendingImport(null);
+
+    const validation = await validateAndParseBackupFile(file);
+    if (validation.ok === false) {
+      setBackupNotice({ ok: false, message: validation.error });
+      return;
+    }
+
+    setPendingImport({
+      filename: file.name,
+      backup: validation.backup,
+      summary: validation.summary,
+      hasVaultPinConflictForMerge: validation.hasVaultPinConflictForMerge,
+    });
+  };
+
+  const handleConfirmImport = async (mode: 'replace' | 'merge') => {
+    if (!pendingImport) return;
+    setImporting(true);
+    setBackupNotice(null);
+    try {
+      const res = await importSanctuaryBackup(pendingImport.backup, mode);
+      if (onBackupRestored) {
+        await onBackupRestored();
+      }
+      setPendingImport(null);
+
+      const skippedParts: string[] = [];
+      if (res.skippedVaultCount > 0) {
+        skippedParts.push(
+          `${res.skippedVaultCount} Vault secret${res.skippedVaultCount === 1 ? '' : 's'} skipped due to a different Master PIN`
+        );
+      }
+      if (res.skippedMediaCount > 0) {
+        skippedParts.push(
+          `${res.skippedMediaCount} media item${res.skippedMediaCount === 1 ? '' : 's'} could not be restored`
+        );
+      }
+      const suffix = skippedParts.length > 0 ? ` (${skippedParts.join('; ')}).` : '.';
+      setBackupNotice({
+        ok: true,
+        message:
+          mode === 'replace'
+            ? `Restored ${res.importedCounts.totalItems} items from backup${suffix}`
+            : `Merged ${res.importedCounts.totalItems} backup items into your sanctuary${suffix}`,
+      });
+    } catch {
+      setBackupNotice({
+        ok: false,
+        message: 'Failed to restore data from this backup file.',
+      });
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -325,19 +426,57 @@ export const ExploreHubView: React.FC<ExploreHubViewProps> = ({ counts, onNaviga
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportBackup}
-          className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-[#ECF7F0] to-[#F7FBFE] dark:from-[#17231F] dark:to-[#171E28] hover:opacity-90 border border-[#9EC5AB]/45 dark:border-[#9EC5AB]/25 text-xs font-semibold text-[#245A3B] dark:text-[#9EC5AB] flex items-center justify-center gap-2 transition-opacity whitespace-nowrap shrink-0"
-        >
-          <Download className="w-4 h-4" />
-          Export Local Backup
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={(e) => void handleSelectBackupFile(e)}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={exporting || importing}
+            onClick={() => void handleExportBackup()}
+            className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-[#ECF7F0] to-[#F7FBFE] dark:from-[#17231F] dark:to-[#171E28] hover:opacity-90 disabled:opacity-60 border border-[#9EC5AB]/45 dark:border-[#9EC5AB]/25 text-xs font-semibold text-[#245A3B] dark:text-[#9EC5AB] flex items-center justify-center gap-2 transition-opacity whitespace-nowrap"
+          >
+            <Download className="w-4 h-4" />
+            {exporting ? 'Exporting...' : 'Export Backup (.json)'}
+          </button>
+          <button
+            type="button"
+            disabled={exporting || importing}
+            onClick={() => importInputRef.current?.click()}
+            className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-[#EDF5FB] to-[#F4F0FA] dark:from-[#16202C] dark:to-[#1D1A2B] hover:opacity-90 disabled:opacity-60 border border-[#9BC4E2]/45 dark:border-[#9BC4E2]/25 text-xs font-semibold text-[#1E5F8A] dark:text-[#9BC4E2] flex items-center justify-center gap-2 transition-opacity whitespace-nowrap"
+          >
+            <Upload className="w-4 h-4" />
+            Import Backup (.json)
+          </button>
+        </div>
       </header>
 
-      {exportStatus && (
-        <p className="text-xs text-[#2E6B48] dark:text-[#9EC5AB]" role="status">
-          {exportStatus}
+      {pendingImport && (
+        <BackupRestorePreviewCard
+          filename={pendingImport.filename}
+          backup={pendingImport.backup}
+          summary={pendingImport.summary}
+          hasVaultPinConflictForMerge={pendingImport.hasVaultPinConflictForMerge}
+          importing={importing}
+          onConfirm={(mode) => void handleConfirmImport(mode)}
+          onCancel={() => setPendingImport(null)}
+        />
+      )}
+
+      {backupNotice && (
+        <p
+          className={`text-xs rounded-2xl px-3.5 py-2.5 border ${
+            backupNotice.ok
+              ? 'bg-[#E4F2E9] dark:bg-[#192B22] border-[#9EC5AB]/45 text-[#1F5638] dark:text-[#A9DFBE]'
+              : 'bg-[#FCEEE9] dark:bg-[#2B1B18] border-[#F2B8A2]/45 text-[#A6482D] dark:text-[#F2B8A2]'
+          }`}
+          role={backupNotice.ok ? 'status' : 'alert'}
+        >
+          {backupNotice.message}
         </p>
       )}
 

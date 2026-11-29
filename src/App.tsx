@@ -2920,6 +2920,23 @@ export function App() {
     [authUser, isEmailVerified]
   );
 
+  const handleBackupRestored = useCallback(async () => {
+    setVaultKey(null);
+    setRingingAlarm(null);
+    setActiveReminderNotice(null);
+    setTheme(getSavedTheme());
+    setLocalPreferredName(getLocalPreferredName());
+    setDefaultNotificationSoundId(getDefaultNotificationSoundId());
+    setDailyStepsByDate(getDailyStepsByDate());
+    setCalmMinutesByDate(getCalmMinutesByDate());
+    setInboxNotifications(getNotificationHistory());
+    await loadAll();
+    const restoredHealth = await getHealthProfile();
+    if (restoredHealth && authUser && isEmailVerified) {
+      void saveHealthProfileToFirestore(authUser, restoredHealth).catch(() => {});
+    }
+  }, [authUser, isEmailVerified, loadAll]);
+
   const handleMarkNotificationRead = useCallback((id: string) => {
     setInboxNotifications((prev) => {
       const next = prev.map((n) => (n.id === id ? { ...n, read: true } : n));
@@ -3379,6 +3396,7 @@ export function App() {
                 todaySteps: dailyStepsByDate[getTodayStr()] || 0,
               }}
               onNavigate={navigateTo}
+              onBackupRestored={handleBackupRestored}
             />
           )}
 
@@ -3630,6 +3648,7 @@ export function App() {
         onOpenNotifications={() => setNotificationsDrawerOpen(true)}
         onNavigate={navigateTo}
         onSignOut={handleSignOut}
+        onBackupRestored={handleBackupRestored}
       />
 
       {/* Missed & Recent Notifications Bell Drawer */}

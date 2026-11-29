@@ -12,6 +12,7 @@ import {
   Share2,
   ShieldCheck,
   Sun,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
@@ -31,10 +32,18 @@ import {
   getBiometricAvailability,
   type BiometricAvailability,
 } from '../lib/biometrics';
+import {
+  exportFullSanctuaryBackup,
+  importSanctuaryBackup,
+  validateAndParseBackupFile,
+  type BackupSummaryCounts,
+  type ValidatedSanctuaryBackup,
+} from '../lib/backup';
 import { generateSalt, hashPin } from '../lib/crypto';
 import { exportToDevicePublicStorage } from '../lib/nativeAudio';
 import { BUILTIN_TONES } from '../lib/sound';
-import { exportLocalBackupJson, getSetting, putInStore } from '../lib/storage';
+import { getSetting, putInStore } from '../lib/storage';
+import { BackupRestorePreviewCard } from './BackupRestorePreviewCard';
 import { ModernSelect } from './ModernSelect';
 
 interface ProfileSettingsDrawerProps {
@@ -53,6 +62,7 @@ interface ProfileSettingsDrawerProps {
   onOpenNotifications: () => void;
   onNavigate: (route: AppRoute) => void;
   onSignOut: () => Promise<void>;
+  onBackupRestored?: () => Promise<void>;
 }
 
 export const ProfileSettingsDrawer: React.FC<ProfileSettingsDrawerProps> = ({
@@ -71,12 +81,21 @@ export const ProfileSettingsDrawer: React.FC<ProfileSettingsDrawerProps> = ({
   onOpenNotifications,
   onNavigate,
   onSignOut,
+  onBackupRestored,
 }) => {
   const [nameInput, setNameInput] = useState(currentDisplayName);
   const [savingName, setSavingName] = useState(false);
   const [nameFeedback, setNameFeedback] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{
+    filename: string;
+    backup: ValidatedSanctuaryBackup;
+    summary: BackupSummaryCounts;
+    hasVaultPinConflictForMerge: boolean;
+  } | null>(null);
+  const importInputRef = React.useRef<HTMLInputElement>(null);
   const [backupNotice, setBackupNotice] = useState<{
     ok: boolean;
     message: string;
@@ -109,6 +128,7 @@ export const ProfileSettingsDrawer: React.FC<ProfileSettingsDrawerProps> = ({
     setFpError(null);
     setFpSuccess(null);
     setBackupNotice(null);
+    setPendingImport(null);
 
     let mounted = true;
     Promise.all([
@@ -219,8 +239,7 @@ export const ProfileSettingsDrawer: React.FC<ProfileSettingsDrawerProps> = ({
     setExporting(true);
     setBackupNotice(null);
     try {
-      const json = await exportLocalBackupJson();
-      const filename = `my-world-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const { json, filename, skippedMediaCount } = await exportFullSanctuaryBackup();
       const result = await exportToDevicePublicStorage({
         filename,
         mimeType: 'application/json',
@@ -229,9 +248,13 @@ export const ProfileSettingsDrawer: React.FC<ProfileSettingsDrawerProps> = ({
       });
 
       if (result.ok) {
+        const mediaNote =
+          skippedMediaCount > 0
+            ? ` (${skippedMediaCount} large media file${skippedMediaCount === 1 ? '' : 's'} omitted to keep backup under 16 MB.)`
+            : '';
         setBackupNotice({
           ok: true,
-          message: 'Backup saved successfully!',
+          message: `Full backup saved! Vault secrets remain AES-256 encrypted.${mediaNote}`,
           path: result.displayPath,
           filename,
           jsonCache: json,
@@ -249,6 +272,71 @@ export const ProfileSettingsDrawer: React.FC<ProfileSettingsDrawerProps> = ({
       });
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setBackupNotice(null);
+    setPendingImport(null);
+
+    const validation = await validateAndParseBackupFile(file);
+    if (validation.ok === false) {
+      setBackupNotice({ ok: false, message: validation.error });
+      return;
+    }
+
+    setPendingImport({
+      filename: file.name,
+      backup: validation.backup,
+      summary: validation.summary,
+      hasVaultPinConflictForMerge: validation.hasVaultPinConflictForMerge,
+    });
+  };
+
+  const handleConfirmImport = async (mode: 'replace' | 'merge') => {
+    if (!pendingImport) return;
+    setImporting(true);
+    setBackupNotice(null);
+    try {
+      const res = await importSanctuaryBackup(pendingImport.backup, mode);
+      const updatedSec = await getSetting<SecuritySettings>('security');
+      setSecuritySettings(updatedSec ?? null);
+      if (onBackupRestored) {
+        await onBackupRestored();
+      }
+      setPendingImport(null);
+
+      const skippedParts: string[] = [];
+      if (res.skippedVaultCount > 0) {
+        skippedParts.push(
+          `${res.skippedVaultCount} Vault secret${res.skippedVaultCount === 1 ? '' : 's'} skipped due to a different Master PIN`
+        );
+      }
+      if (res.skippedMediaCount > 0) {
+        skippedParts.push(
+          `${res.skippedMediaCount} media item${res.skippedMediaCount === 1 ? '' : 's'} could not be restored`
+        );
+      }
+      const suffix = skippedParts.length > 0 ? ` (${skippedParts.join('; ')}).` : '.';
+
+      setBackupNotice({
+        ok: true,
+        message:
+          mode === 'replace'
+            ? `Restored ${res.importedCounts.totalItems} items from backup${suffix}`
+            : `Merged ${res.importedCounts.totalItems} backup items into your sanctuary${suffix}`,
+      });
+    } catch {
+      setBackupNotice({
+        ok: false,
+        message: 'Failed to restore data from this backup file.',
+      });
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -657,11 +745,19 @@ export const ProfileSettingsDrawer: React.FC<ProfileSettingsDrawerProps> = ({
               <span className="text-[#5B6472] dark:text-[#98A2B3]">Open</span>
             </button>
 
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleSelectBackupFile(e)}
+              className="hidden"
+            />
+
             <button
               type="button"
-              disabled={exporting}
+              disabled={exporting || importing}
               onClick={() => void handleExportBackup()}
-              className="w-full min-h-[44px] px-3.5 rounded-2xl bg-white/90 dark:bg-[#1D212A] hover:bg-white dark:hover:bg-white/[0.06] border border-slate-900/[0.07] dark:border-white/[0.06] flex items-center justify-between text-xs font-medium text-[#111827] dark:text-[#F1F3F6]"
+              className="w-full min-h-[44px] px-3.5 rounded-2xl bg-white/90 dark:bg-[#1D212A] hover:bg-white dark:hover:bg-white/[0.06] disabled:opacity-60 border border-slate-900/[0.07] dark:border-white/[0.06] flex items-center justify-between text-xs font-medium text-[#111827] dark:text-[#F1F3F6]"
             >
               <span className="flex items-center gap-2.5">
                 <Download className="w-4 h-4 text-[#2E6B48] dark:text-[#9EC5AB]" />
@@ -669,6 +765,31 @@ export const ProfileSettingsDrawer: React.FC<ProfileSettingsDrawerProps> = ({
               </span>
               <span className="text-[#5B6472] dark:text-[#98A2B3]">Download</span>
             </button>
+
+            <button
+              type="button"
+              disabled={exporting || importing}
+              onClick={() => importInputRef.current?.click()}
+              className="w-full min-h-[44px] px-3.5 rounded-2xl bg-white/90 dark:bg-[#1D212A] hover:bg-white dark:hover:bg-white/[0.06] disabled:opacity-60 border border-slate-900/[0.07] dark:border-white/[0.06] flex items-center justify-between text-xs font-medium text-[#111827] dark:text-[#F1F3F6]"
+            >
+              <span className="flex items-center gap-2.5">
+                <Upload className="w-4 h-4 text-[#1E5F8A] dark:text-[#9BC4E2]" />
+                {importing ? 'Restoring Backup...' : 'Import Local Backup (.json)'}
+              </span>
+              <span className="text-[#5B6472] dark:text-[#98A2B3]">Restore</span>
+            </button>
+
+            {pendingImport && (
+              <BackupRestorePreviewCard
+                filename={pendingImport.filename}
+                backup={pendingImport.backup}
+                summary={pendingImport.summary}
+                hasVaultPinConflictForMerge={pendingImport.hasVaultPinConflictForMerge}
+                importing={importing}
+                onConfirm={(mode) => void handleConfirmImport(mode)}
+                onCancel={() => setPendingImport(null)}
+              />
+            )}
 
             {backupNotice && (
               <div

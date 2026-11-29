@@ -107,6 +107,10 @@ const TONES_DIR = 'sanctuary_tones';
 const CHUNK_BYTE_SIZE = 512 * 1023;
 const syncedTonePathCache = new Map<string, string>();
 
+export function clearSyncedTonePathCache(): void {
+  syncedTonePathCache.clear();
+}
+
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   const blockSize = 0x8000;

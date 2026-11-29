@@ -35,7 +35,7 @@ export type StoreName =
   | 'settings'
   | 'custom_audio';
 
-const ALL_STORES: StoreName[] = [
+export const ALL_STORES: StoreName[] = [
   'notes',
   'vault',
   'quotes',
@@ -143,6 +143,15 @@ function formatOffsetDate(daysDelta: number): string {
 
 const SEED_FLAG_KEY = 'my_world_seeded_v1';
 
+export function markSanctuarySeeded(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(SEED_FLAG_KEY, '1');
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export async function seedInitialSanctuaryDataIfNeeded(): Promise<void> {
   if (typeof window === 'undefined') return;
   if (localStorage.getItem(SEED_FLAG_KEY)) return;
@@ -150,7 +159,7 @@ export async function seedInitialSanctuaryDataIfNeeded(): Promise<void> {
   const existingQuotes = await getAllFromStore<MotivationalQuote>('quotes');
   const existingNotes = await getAllFromStore<PersonalNote>('notes');
   if (existingQuotes.length > 0 || existingNotes.length > 0) {
-    localStorage.setItem(SEED_FLAG_KEY, '1');
+    markSanctuarySeeded();
     return;
   }
 
@@ -487,12 +496,25 @@ export function recordCalmMinutes(dateStr: string, minutes: number): Record<stri
     ...current,
     [dateStr]: (current[dateStr] || 0) + safeAdd,
   };
-  try {
-    localStorage.setItem(CALM_MINUTES_KEY, JSON.stringify(updated));
-  } catch {
-    // ignore storage quota errors
-  }
+  saveCalmMinutesMap(updated);
   return updated;
+}
+
+export function saveCalmMinutesMap(map: Record<string, number>): Record<string, number> {
+  const clean: Record<string, number> = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      clean[k] = Math.round(v);
+    }
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(CALM_MINUTES_KEY, JSON.stringify(clean));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return clean;
 }
 
 const DEFAULT_NOTIF_SOUND_KEY = 'my_world_default_notif_sound_v1';
@@ -705,19 +727,16 @@ export function getDailyStepsByDate(): Record<string, number> {
   }
 }
 
-export function saveDailyStepsForDate(
-  dateStr: string,
-  steps: number
-): Record<string, number> {
-  const current = getDailyStepsByDate();
-  const next: Record<string, number> = {
-    ...current,
-    [dateStr]: Math.max(0, Math.round(steps)),
-  };
-  // Keep latest 90 dates sorted
-  const keys = Object.keys(next).sort().slice(-90);
+export function replaceDailyStepsMap(map: Record<string, number>): Record<string, number> {
+  const clean: Record<string, number> = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      clean[k] = Math.round(v);
+    }
+  }
+  const keys = Object.keys(clean).sort().slice(-90);
   const bounded: Record<string, number> = {};
-  for (const k of keys) bounded[k] = next[k];
+  for (const k of keys) bounded[k] = clean[k];
 
   if (typeof window !== 'undefined') {
     try {
@@ -727,6 +746,17 @@ export function saveDailyStepsForDate(
     }
   }
   return bounded;
+}
+
+export function saveDailyStepsForDate(
+  dateStr: string,
+  steps: number
+): Record<string, number> {
+  const current = getDailyStepsByDate();
+  return replaceDailyStepsMap({
+    ...current,
+    [dateStr]: Math.max(0, Math.round(steps)),
+  });
 }
 
 const HEALTH_MILESTONE_SENT_KEY = 'my_world_health_milestones_sent_v1';
