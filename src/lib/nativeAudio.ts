@@ -17,6 +17,7 @@ export interface NativeScheduleItem {
   autoSnoozeCount?: number;
   repeating: boolean;
   repeatDays?: number[];
+  repeatMonthDays?: number[];
   hhmm?: string;
   triggerAtMs: number;
 }
@@ -40,6 +41,8 @@ export interface NativeAlertEvent {
 }
 
 export interface AudioDiagnostics {
+  alarmVolume: number;
+  alarmMaxVolume: number;
   mediaVolume: number;
   mediaMaxVolume: number;
   canExactAlarms: boolean;
@@ -87,6 +90,7 @@ interface SanctuaryAudioPluginContract {
     textContent?: string;
   }): Promise<{ ok: boolean; uri?: string; displayPath: string }>;
   setSystemTheme(options: { isDark: boolean }): Promise<void>;
+  setVolumeStreamMode(options: { mode: 'alarm' | 'media' }): Promise<void>;
   addListener(
     eventName: 'nativeAlertEvent',
     listenerFunc: (event: NativeAlertEvent) => void
@@ -311,6 +315,15 @@ export async function syncNativeSystemTheme(isDark: boolean): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
     await SanctuaryAudio.setSystemTheme({ isDark });
+  } catch {
+    // ignore
+  }
+}
+
+export async function setNativeVolumeStreamMode(mode: 'alarm' | 'media'): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await SanctuaryAudio.setVolumeStreamMode({ mode });
   } catch {
     // ignore
   }

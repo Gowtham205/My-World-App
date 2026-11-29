@@ -12,7 +12,11 @@ import type {
 } from '../types/sanctuary';
 import { createId, getDismissedNotificationKeys } from './storage';
 import { getDaysUntilBirthday } from './dateUtils';
-import { getNextTaskOccurrenceDateTime } from './taskRecurrence';
+import {
+  doesAlarmMatchDate,
+  getNextTaskOccurrenceDateTime,
+  resolveEffectiveAlarmSchedule,
+} from './taskRecurrence';
 import {
   stopNativeRingtone,
   syncAllCustomTonesToNative,
@@ -405,6 +409,39 @@ function getDateForDueTask(dueDate: string, dueTime: string, minLeadMs = 2000): 
   return dt.getTime() > Date.now() + minLeadMs ? dt : null;
 }
 
+function getNextDateForMonthlyAlarm(
+  hhmm: string,
+  repeatMonthDays: number[],
+  startDateStr?: string,
+  minLeadMs = 2000
+): Date | null {
+  const [hStr, mStr] = hhmm.split(':');
+  const hour = Number(hStr);
+  const minute = Number(mStr);
+  if (Number.isNaN(hour) || Number.isNaN(minute) || repeatMonthDays.length === 0) return null;
+
+  const candidate = new Date();
+  candidate.setHours(hour, minute, 0, 0);
+  if (candidate.getTime() <= Date.now() + minLeadMs) {
+    candidate.setDate(candidate.getDate() + 1);
+  }
+
+  for (let offset = 0; offset < 370; offset++) {
+    const y = candidate.getFullYear();
+    const m = String(candidate.getMonth() + 1).padStart(2, '0');
+    const d = String(candidate.getDate()).padStart(2, '0');
+    const candidateStr = `${y}-${m}-${d}`;
+    if (
+      (!startDateStr || candidateStr >= startDateStr) &&
+      repeatMonthDays.includes(candidate.getDate())
+    ) {
+      return candidate;
+    }
+    candidate.setDate(candidate.getDate() + 1);
+  }
+  return null;
+}
+
 function parseLocalDateTime(dateStr: string, timeStr: string): Date | null {
   if (!dateStr || !timeStr) return null;
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -429,6 +466,8 @@ function buildScheduleFingerprint(params: {
     time: a.time,
     enabled: a.enabled,
     repeatDays: a.repeatDays,
+    repeatMonthDays: a.repeatMonthDays || [],
+    recurrence: a.recurrence || '',
     snoozeMinutes: a.snoozeMinutes || 5,
     autoSnoozeCount: a.autoSnoozeCount || 0,
     soundId: a.soundId || '',
@@ -558,11 +597,59 @@ export function syncScheduledNativeNotifications(params: {
           }
         }
 
-        if (alarm.repeatDays.length === 0) {
+        const effective = resolveEffectiveAlarmSchedule(alarm, params.tasks);
+        if (effective.repeatDays.length > 0) {
+          const nextRepeat = getNextDateForRepeatingAlarm(alarm.time, effective.repeatDays, 2000);
+          if (nextRepeat) {
+            schedules.push({
+              id: slotSeed,
+              notifId: hashToNotificationId(slotSeed),
+              kind: 'alarm',
+              entityId: alarm.id,
+              title: baseTitle,
+              body,
+              soundId,
+              soundPath,
+              soundName,
+              route: 'alarms',
+              snoozeMinutes: snoozeMins,
+              repeating: true,
+              repeatDays: effective.repeatDays,
+              hhmm: alarm.time,
+              triggerAtMs: nextRepeat.getTime(),
+            });
+          }
+        } else if (effective.repeatMonthDays.length > 0) {
+          const nextMonthly = getNextDateForMonthlyAlarm(
+            alarm.time,
+            effective.repeatMonthDays,
+            effective.linkedTask?.dueDate,
+            2000
+          );
+          if (nextMonthly) {
+            schedules.push({
+              id: slotSeed,
+              notifId: hashToNotificationId(slotSeed),
+              kind: 'alarm',
+              entityId: alarm.id,
+              title: baseTitle,
+              body,
+              soundId,
+              soundPath,
+              soundName,
+              route: 'alarms',
+              snoozeMinutes: snoozeMins,
+              repeating: true,
+              repeatMonthDays: effective.repeatMonthDays,
+              hhmm: alarm.time,
+              triggerAtMs: nextMonthly.getTime(),
+            });
+          }
+        } else {
           const at = alarm.snoozedUntilDate
             ? null
-            : alarm.date
-              ? getDateForDueTask(alarm.date, alarm.time, 2000)
+            : effective.date
+              ? getDateForDueTask(effective.date, alarm.time, 2000)
               : getNextDateForTime(alarm.time, 2000);
           if (at) {
             schedules.push({
@@ -581,27 +668,6 @@ export function syncScheduledNativeNotifications(params: {
               triggerAtMs: at.getTime(),
             });
           }
-        } else {
-          const nextRepeat = getNextDateForRepeatingAlarm(alarm.time, alarm.repeatDays, 2000);
-          if (nextRepeat) {
-            schedules.push({
-              id: slotSeed,
-              notifId: hashToNotificationId(slotSeed),
-              kind: 'alarm',
-              entityId: alarm.id,
-              title: baseTitle,
-              body,
-              soundId,
-              soundPath,
-              soundName,
-              route: 'alarms',
-              snoozeMinutes: snoozeMins,
-              repeating: true,
-              repeatDays: alarm.repeatDays,
-              hhmm: alarm.time,
-              triggerAtMs: nextRepeat.getTime(),
-            });
-          }
         }
       }
 
@@ -613,6 +679,7 @@ export function syncScheduledNativeNotifications(params: {
 
         let repeating = false;
         let repeatDays: number[] = [];
+        let repeatMonthDays: number[] = [];
         if (task.recurrence === 'Daily') {
           repeating = true;
           repeatDays = [0, 1, 2, 3, 4, 5, 6];
@@ -622,6 +689,20 @@ export function syncScheduledNativeNotifications(params: {
             repeating = true;
             repeatDays = [parsed.getDay()];
           }
+        } else if (task.recurrence === 'Monthly' && task.dueDate) {
+          const parsed = new Date(`${task.dueDate}T12:00:00`);
+          if (!Number.isNaN(parsed.getTime())) {
+            repeating = true;
+            repeatMonthDays = [parsed.getDate()];
+          }
+        } else if (
+          task.recurrence === 'Custom' &&
+          task.customRecurrenceUnit === 'monthly' &&
+          task.customRecurrenceMonthDays &&
+          task.customRecurrenceMonthDays.length > 0
+        ) {
+          repeating = true;
+          repeatMonthDays = [...task.customRecurrenceMonthDays].sort((a, b) => a - b);
         } else if (
           task.recurrence === 'Custom' &&
           task.customRecurrenceUnit !== 'monthly' &&
@@ -648,7 +729,8 @@ export function syncScheduledNativeNotifications(params: {
           route: 'tasks',
           snoozeMinutes: 5,
           repeating,
-          ...(repeating ? { repeatDays, hhmm: task.dueTime } : {}),
+          ...(repeatDays.length > 0 ? { repeatDays, hhmm: task.dueTime } : {}),
+          ...(repeatMonthDays.length > 0 ? { repeatMonthDays, hhmm: task.dueTime } : {}),
           triggerAtMs: at.getTime(),
         });
       }
@@ -886,8 +968,7 @@ export function collectMissedAndTodayInboxItems(params: {
   for (const alarm of params.alarms) {
     if (!alarm.enabled || !alarm.time) continue;
     if (alarm.snoozedUntilDate === todayStr && alarm.snoozedUntilTime) continue;
-    if (alarm.date && alarm.repeatDays.length === 0 && alarm.date !== todayStr) continue;
-    if (alarm.repeatDays.length > 0 && !alarm.repeatDays.includes(todayWeekday)) continue;
+    if (!doesAlarmMatchDate(alarm, todayStr, params.tasks)) continue;
 
     const [hh, mm] = alarm.time.split(':').map(Number);
     if (Number.isNaN(hh) || Number.isNaN(mm)) continue;

@@ -1,5 +1,5 @@
-import type { RecurrencePattern, TaskReminderItem } from '../types/sanctuary';
-import { getTodayStr } from './dateUtils';
+import type { AlarmItem, RecurrencePattern, TaskReminderItem } from '../types/sanctuary';
+import { formatShortDate, getTodayStr } from './dateUtils';
 
 export const SHORT_WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const;
 const MEDIUM_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -113,7 +113,12 @@ export function deriveAlarmScheduleFromTask(params: {
   customRecurrenceUnit?: 'weekly' | 'monthly';
   customRecurrenceDays?: number[];
   customRecurrenceMonthDays?: number[];
-}): { repeatDays: number[]; date?: string } {
+}): {
+  recurrence: RecurrencePattern;
+  repeatDays: number[];
+  repeatMonthDays?: number[];
+  date?: string;
+} {
   const {
     recurrence,
     dueDate,
@@ -123,39 +128,165 @@ export function deriveAlarmScheduleFromTask(params: {
   } = params;
 
   if (recurrence === 'Daily') {
-    return { repeatDays: [0, 1, 2, 3, 4, 5, 6], date: undefined };
+    return { recurrence: 'Daily', repeatDays: [0, 1, 2, 3, 4, 5, 6], date: undefined };
   }
 
   if (recurrence === 'Weekly' && dueDate) {
     const parsed = parseLocalDate(dueDate);
     const day = parsed ? parsed.getDay() : new Date().getDay();
-    return { repeatDays: [day], date: undefined };
+    return { recurrence: 'Weekly', repeatDays: [day], date: undefined };
   }
 
   if (recurrence === 'Custom') {
     if (customRecurrenceUnit !== 'monthly' && customRecurrenceDays && customRecurrenceDays.length > 0) {
-      return { repeatDays: [...customRecurrenceDays].sort((a, b) => a - b), date: undefined };
+      return {
+        recurrence: 'Custom',
+        repeatDays: [...customRecurrenceDays].sort((a, b) => a - b),
+        date: undefined,
+      };
     }
     if (customRecurrenceUnit === 'monthly' && customRecurrenceMonthDays?.length) {
+      const sortedMonthDays = [...customRecurrenceMonthDays].sort((a, b) => a - b);
       const nextDate = getNextMatchingDateFromToday({
         startDate: dueDate || getTodayStr(),
         recurrence: 'Custom',
         customRecurrenceUnit: 'monthly',
-        customRecurrenceMonthDays,
+        customRecurrenceMonthDays: sortedMonthDays,
       });
-      return { repeatDays: [], date: nextDate || dueDate || getTodayStr() };
+      return {
+        recurrence: 'Custom',
+        repeatDays: [],
+        repeatMonthDays: sortedMonthDays,
+        date: nextDate || dueDate || getTodayStr(),
+      };
     }
   }
 
   if (recurrence === 'Monthly') {
+    const parsed = parseLocalDate(dueDate || getTodayStr());
+    const monthDay = parsed ? parsed.getDate() : new Date().getDate();
     const nextDate = getNextMatchingDateFromToday({
       startDate: dueDate || getTodayStr(),
       recurrence: 'Monthly',
     });
-    return { repeatDays: [], date: nextDate || dueDate || getTodayStr() };
+    return {
+      recurrence: 'Monthly',
+      repeatDays: [],
+      repeatMonthDays: [monthDay],
+      date: nextDate || dueDate || getTodayStr(),
+    };
   }
 
-  return { repeatDays: [], date: dueDate || getTodayStr() };
+  return { recurrence: 'Once', repeatDays: [], date: dueDate || getTodayStr() };
+}
+
+export function resolveEffectiveAlarmSchedule(
+  alarm: AlarmItem,
+  tasks?: TaskReminderItem[]
+): {
+  recurrence: RecurrencePattern;
+  repeatDays: number[];
+  repeatMonthDays: number[];
+  date?: string;
+  linkedTask?: TaskReminderItem;
+} {
+  const linkedTask =
+    alarm.linkedReminderId && tasks
+      ? tasks.find((t) => t.id === alarm.linkedReminderId)
+      : undefined;
+
+  if (alarm.repeatDays && alarm.repeatDays.length > 0) {
+    return {
+      recurrence: alarm.repeatDays.length === 7 ? 'Daily' : alarm.recurrence || 'Weekly',
+      repeatDays: [...alarm.repeatDays].sort((a, b) => a - b),
+      repeatMonthDays: [],
+      date: undefined,
+      linkedTask,
+    };
+  }
+
+  if (alarm.repeatMonthDays && alarm.repeatMonthDays.length > 0) {
+    return {
+      recurrence: alarm.recurrence || (alarm.repeatMonthDays.length > 1 ? 'Custom' : 'Monthly'),
+      repeatDays: [],
+      repeatMonthDays: [...alarm.repeatMonthDays].sort((a, b) => a - b),
+      date: alarm.date,
+      linkedTask,
+    };
+  }
+
+  if (linkedTask) {
+    const derived = deriveAlarmScheduleFromTask({
+      recurrence: linkedTask.recurrence,
+      dueDate: linkedTask.dueDate,
+      customRecurrenceUnit: linkedTask.customRecurrenceUnit,
+      customRecurrenceDays: linkedTask.customRecurrenceDays,
+      customRecurrenceMonthDays: linkedTask.customRecurrenceMonthDays,
+    });
+    return {
+      recurrence: derived.recurrence,
+      repeatDays: derived.repeatDays,
+      repeatMonthDays: derived.repeatMonthDays || [],
+      date: derived.date || alarm.date,
+      linkedTask,
+    };
+  }
+
+  return {
+    recurrence: 'Once',
+    repeatDays: [],
+    repeatMonthDays: [],
+    date: alarm.date,
+    linkedTask: undefined,
+  };
+}
+
+export function doesAlarmMatchDate(
+  alarm: AlarmItem,
+  targetDateStr: string,
+  tasks?: TaskReminderItem[]
+): boolean {
+  const effective = resolveEffectiveAlarmSchedule(alarm, tasks);
+  const parsed = parseLocalDate(targetDateStr);
+  if (!parsed) return false;
+
+  if (effective.repeatDays.length > 0) {
+    return effective.repeatDays.includes(parsed.getDay());
+  }
+
+  if (effective.repeatMonthDays.length > 0) {
+    if (effective.linkedTask?.dueDate && targetDateStr < effective.linkedTask.dueDate) {
+      return false;
+    }
+    return effective.repeatMonthDays.includes(parsed.getDate());
+  }
+
+  return !effective.date || effective.date === targetDateStr;
+}
+
+export function formatAlarmScheduleLabel(
+  alarm: AlarmItem,
+  tasks?: TaskReminderItem[]
+): string {
+  const effective = resolveEffectiveAlarmSchedule(alarm, tasks);
+
+  if (effective.repeatDays.length === 7) {
+    return 'Every day';
+  }
+  if (effective.repeatDays.length > 0) {
+    return effective.repeatDays.map((d) => SHORT_WEEKDAYS[d]).join(' · ');
+  }
+  if (effective.repeatMonthDays.length > 0) {
+    const sorted = effective.repeatMonthDays;
+    if (sorted.length <= 5) {
+      return `Monthly · ${sorted.map(formatOrdinalDay).join(', ')}`;
+    }
+    return `Monthly · ${sorted.slice(0, 4).map(formatOrdinalDay).join(', ')} +${sorted.length - 4}`;
+  }
+  if (effective.date) {
+    return `Once · ${formatShortDate(effective.date)}`;
+  }
+  return 'Once';
 }
 
 export function getNextMatchingDateFromToday(params: {

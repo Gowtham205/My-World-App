@@ -184,7 +184,12 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const handleQuickLinkAlarm = async (task: TaskReminderItem) => {
     if (!task.dueTime) return;
     const alarmId = createId('alarm');
-    const { repeatDays, date } = deriveAlarmScheduleFromTask({
+    const {
+      recurrence: alarmRecurrence,
+      repeatDays,
+      repeatMonthDays,
+      date,
+    } = deriveAlarmScheduleFromTask({
       recurrence: task.recurrence,
       dueDate: task.dueDate || getTodayStr(),
       customRecurrenceUnit: task.customRecurrenceUnit,
@@ -201,6 +206,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
       date,
       enabled: true,
       repeatDays,
+      recurrence: alarmRecurrence,
+      repeatMonthDays,
       snoozeMinutes: 5,
       linkedReminderId: task.id,
       linkedReminderTitle: task.title,

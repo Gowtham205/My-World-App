@@ -52,7 +52,7 @@ public final class SanctuaryNotificationHelper {
         if (nm == null) return;
 
         // Channels have silent system sound because SanctuaryRingtoneService plays audio
-        // via MediaPlayer on USAGE_MEDIA so volume aligns with hardware volume buttons.
+        // via MediaPlayer on USAGE_ALARM so alarms stay independent of Media volume.
         NotificationChannel alarms = new NotificationChannel(
             CHANNEL_ALARMS,
             "My World Alarms",
@@ -335,7 +335,10 @@ public final class SanctuaryNotificationHelper {
     public static long computeNextOccurrenceMs(JSONObject schedule, long afterMs) {
         String hhmm = schedule.optString("hhmm", "");
         JSONArray repeatDays = schedule.optJSONArray("repeatDays");
-        if (hhmm.isEmpty() || repeatDays == null || repeatDays.length() == 0) return -1L;
+        JSONArray repeatMonthDays = schedule.optJSONArray("repeatMonthDays");
+        boolean hasWeekdays = repeatDays != null && repeatDays.length() > 0;
+        boolean hasMonthDays = repeatMonthDays != null && repeatMonthDays.length() > 0;
+        if (hhmm.isEmpty() || (!hasWeekdays && !hasMonthDays)) return -1L;
         String[] parts = hhmm.split(":");
         if (parts.length != 2) return -1L;
         int hour;
@@ -355,6 +358,19 @@ public final class SanctuaryNotificationHelper {
         cal.set(Calendar.MINUTE, minute);
         if (cal.getTimeInMillis() <= afterMs + 30_000L) {
             cal.add(Calendar.DAY_OF_MONTH, 1);
+        }
+
+        if (hasMonthDays) {
+            for (int offset = 0; offset < 370; offset++) {
+                int dayOfMonth = cal.get(Calendar.DAY_OF_MONTH);
+                for (int i = 0; i < repeatMonthDays.length(); i++) {
+                    if (repeatMonthDays.optInt(i, -1) == dayOfMonth) {
+                        return cal.getTimeInMillis();
+                    }
+                }
+                cal.add(Calendar.DAY_OF_MONTH, 1);
+            }
+            return -1L;
         }
 
         for (int offset = 0; offset < 8; offset++) {

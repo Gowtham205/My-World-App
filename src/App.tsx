@@ -91,7 +91,12 @@ import {
   hashPin,
 } from './lib/crypto';
 import { formatTime12h, getDaysUntilBirthday, getTodayStr } from './lib/dateUtils';
-import { doesTaskMatchDate, getNextMatchingDateFromToday } from './lib/taskRecurrence';
+import {
+  doesAlarmMatchDate,
+  doesTaskMatchDate,
+  getNextMatchingDateFromToday,
+  resolveEffectiveAlarmSchedule,
+} from './lib/taskRecurrence';
 import {
   attachNotificationListeners,
   collectMissedAndTodayInboxItems,
@@ -108,6 +113,7 @@ import {
 import {
   attachNativeAudioListeners,
   drainNativePendingEvents,
+  setNativeVolumeStreamMode,
   startNativeRingtone,
   stopNativeRingtone,
   syncCustomToneFileToNative,
@@ -269,27 +275,23 @@ function getNextAlarmStateAfterFire(
   alarm: AlarmItem,
   allTasks: TaskReminderItem[]
 ): { enabled: boolean; date?: string } {
-  if (alarm.repeatDays.length > 0) {
+  const effective = resolveEffectiveAlarmSchedule(alarm, allTasks);
+  if (effective.repeatDays.length > 0) {
     return { enabled: alarm.enabled, date: alarm.date };
   }
-  if (alarm.linkedReminderId) {
-    const linked = allTasks.find((t) => t.id === alarm.linkedReminderId);
-    if (
-      linked &&
-      !linked.completed &&
-      (linked.recurrence === 'Monthly' ||
-        (linked.recurrence === 'Custom' && linked.customRecurrenceUnit === 'monthly'))
-    ) {
-      const nextDate = getNextMatchingDateFromToday({
-        startDate: linked.dueDate || getTodayStr(),
-        recurrence: linked.recurrence,
-        customRecurrenceUnit: linked.customRecurrenceUnit,
-        customRecurrenceMonthDays: linked.customRecurrenceMonthDays,
-        afterDateStr: getTodayStr(),
-      });
-      if (nextDate) {
-        return { enabled: true, date: nextDate };
-      }
+  if (effective.repeatMonthDays.length > 0) {
+    if (effective.linkedTask?.completed) {
+      return { enabled: false, date: alarm.date };
+    }
+    const nextDate = getNextMatchingDateFromToday({
+      startDate: effective.linkedTask?.dueDate || alarm.date || getTodayStr(),
+      recurrence: 'Custom',
+      customRecurrenceUnit: 'monthly',
+      customRecurrenceMonthDays: effective.repeatMonthDays,
+      afterDateStr: getTodayStr(),
+    });
+    if (nextDate) {
+      return { enabled: true, date: nextDate };
     }
   }
   return { enabled: false, date: alarm.date };
@@ -412,6 +414,18 @@ export function App() {
     saveTheme(theme);
     void syncNativeSystemTheme(isDark);
   }, [theme]);
+
+  // Route physical Android Volume Up/Down rocker to Alarm stream on alarm/event screens or while ringing
+  useEffect(() => {
+    const useAlarmStream = Boolean(
+      ringingAlarm ||
+        breathingPromptState?.isRingingAlarm ||
+        activeReminderNotice ||
+        route === 'alarms' ||
+        route === 'event-calm'
+    );
+    void setNativeVolumeStreamMode(useAlarmStream ? 'alarm' : 'media');
+  }, [ringingAlarm, breathingPromptState, activeReminderNotice, route]);
 
   const pushInboxNotification = useCallback(
     (incoming: Omit<AppNotificationItem, 'id'> | AppNotificationItem) => {
@@ -1499,7 +1513,7 @@ export function App() {
   }, []);
 
   const triggerActiveAlarm = useCallback(
-    async (alarm: AlarmItem, options?: { isTest?: boolean }) => {
+    async (alarm: AlarmItem, options?: { isTest?: boolean; slotAlreadyClaimed?: boolean }) => {
       const soundLabel =
         alarm.soundName || resolveSoundName(customAudioTones, alarm.soundId);
       const currentAutoCount = alarm.autoSnoozeCount || 0;
@@ -1560,7 +1574,7 @@ export function App() {
           snoozeMinutes: alarmWithSound.snoozeMinutes,
           autoSnoozeCount: currentAutoCount,
           isTest: Boolean(options?.isTest),
-          slotKey: options?.isTest ? '' : alarmDedupeKey,
+          slotKey: options?.isTest || options?.slotAlreadyClaimed ? '' : alarmDedupeKey,
         });
         return;
       }
@@ -1619,6 +1633,7 @@ export function App() {
       minuteKey: string;
       autoSnoozeCount?: number;
       snoozeMinutes?: number;
+      slotAlreadyClaimed?: boolean;
     }) => {
       const {
         session,
@@ -1627,9 +1642,10 @@ export function App() {
         minuteKey,
         autoSnoozeCount = 0,
         snoozeMinutes = 5,
+        slotAlreadyClaimed = false,
       } = params;
       const calmDedupeKey = `calm:${session.id}:${minuteKey}`;
-      const calmSlotKey = calmDedupeKey;
+      const calmSlotKey = slotAlreadyClaimed ? '' : calmDedupeKey;
       const now = new Date();
 
       pushInboxNotification({
@@ -2028,16 +2044,13 @@ export function App() {
 
         const isSnoozeDue =
           alarm.snoozedUntilDate === today && alarm.snoozedUntilTime === currentHHMM;
-        const matchesDateIfOneTime =
-          !alarm.date || alarm.repeatDays.length > 0 || alarm.date === today;
         const isRegularDue =
-          matchesDateIfOneTime &&
-          alarm.time === currentHHMM &&
-          (alarm.repeatDays.length === 0 || alarm.repeatDays.includes(weekday));
+          alarm.time === currentHHMM && doesAlarmMatchDate(alarm, today, tasks);
 
         if (!isSnoozeDue && !isRegularDue) continue;
 
         const alarmSlotKey = `alarm:${alarm.id}:${minuteKey}`;
+        let claimedByJs = false;
         if (Capacitor.isNativePlatform()) {
           const claimed = await tryClaimNativeSlot(alarmSlotKey);
           if (!claimed) {
@@ -2055,6 +2068,7 @@ export function App() {
             await putInStore('alarms', syncedAlarm);
             continue;
           }
+          claimedByJs = true;
         }
 
         const nextState = getNextAlarmStateAfterFire(alarm, tasks);
@@ -2069,7 +2083,7 @@ export function App() {
         setAlarms((prev) => prev.map((a) => (a.id === alarm.id ? updatedAlarm : a)));
         await putInStore('alarms', updatedAlarm);
 
-        void triggerActiveAlarm(updatedAlarm);
+        void triggerActiveAlarm(updatedAlarm, { slotAlreadyClaimed: claimedByJs });
         break;
       }
 
@@ -2095,6 +2109,8 @@ export function App() {
             date: task.dueDate,
             enabled: false,
             repeatDays: task.recurrence === 'Daily' ? [0, 1, 2, 3, 4, 5, 6] : [],
+            recurrence: task.recurrence,
+            repeatMonthDays: task.customRecurrenceMonthDays,
             snoozeMinutes: 5,
             linkedReminderId: task.id,
             linkedReminderTitle: task.title,
@@ -2166,7 +2182,7 @@ export function App() {
             soundName: soundLabel,
             route: 'tasks',
             snoozeMinutes: 5,
-            slotKey: taskSlotKey,
+            slotKey: '',
           });
         } else {
           await sendSystemNotification({
@@ -2213,6 +2229,7 @@ export function App() {
         if (!shouldTrigger) continue;
 
         const calmSlotKey = `calm:${session.id}:${minuteKey}`;
+        let calmClaimedByJs = false;
         if (Capacitor.isNativePlatform()) {
           const claimed = await tryClaimNativeSlot(calmSlotKey);
           if (!claimed) {
@@ -2223,6 +2240,7 @@ export function App() {
             await putInStore('events', syncedSession);
             continue;
           }
+          calmClaimedByJs = true;
         }
 
         const pool = [...session.selectedPrompts, ...session.customPrompts]
@@ -2249,6 +2267,7 @@ export function App() {
           minuteKey,
           autoSnoozeCount: 0,
           snoozeMinutes: 5,
+          slotAlreadyClaimed: calmClaimedByJs,
         });
       }
 
@@ -2323,7 +2342,7 @@ export function App() {
               soundName: 'Birthday Reminder',
               route: 'birthdays',
               snoozeMinutes: 5,
-              slotKey: params.key,
+              slotKey: '',
             });
           } else {
             void sendSystemNotification({
@@ -3446,6 +3465,7 @@ export function App() {
           {route === 'alarms' && (
             <AlarmsView
               alarms={alarms}
+              tasks={tasks}
               customAudioTones={customAudioTones}
               defaultNotificationSoundId={defaultNotificationSoundId}
               onSaveAlarm={saveAlarm}

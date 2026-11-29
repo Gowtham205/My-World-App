@@ -229,8 +229,8 @@ public class SanctuaryAudioPlugin extends Plugin {
 
             AudioManager audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
             AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
 
             if (audioManager != null) {
@@ -241,7 +241,7 @@ public class SanctuaryAudioPlugin extends Plugin {
                     audioManager.requestAudioFocus(chimeFocusRequest);
                 } else {
                     @SuppressWarnings("deprecation")
-                    int ignored = audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+                    int ignored = audioManager.requestAudioFocus(null, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
                 }
             }
 
@@ -339,6 +339,8 @@ public class SanctuaryAudioPlugin extends Plugin {
 
         int mediaVolume = am != null ? am.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
         int mediaMaxVolume = am != null ? am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) : 15;
+        int alarmVolume = am != null ? am.getStreamVolume(AudioManager.STREAM_ALARM) : 0;
+        int alarmMaxVolume = am != null ? am.getStreamMaxVolume(AudioManager.STREAM_ALARM) : 7;
         boolean canExactAlarms = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
             || (alarmManager != null && alarmManager.canScheduleExactAlarms());
         boolean notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled();
@@ -346,9 +348,25 @@ public class SanctuaryAudioPlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("mediaVolume", mediaVolume);
         res.put("mediaMaxVolume", mediaMaxVolume);
+        res.put("alarmVolume", alarmVolume);
+        res.put("alarmMaxVolume", alarmMaxVolume);
         res.put("canExactAlarms", canExactAlarms);
         res.put("notificationsEnabled", notificationsEnabled);
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void setVolumeStreamMode(PluginCall call) {
+        String mode = call.getString("mode", "media");
+        final int targetStream = "alarm".equals(mode) ? AudioManager.STREAM_ALARM : AudioManager.STREAM_MUSIC;
+        if (getActivity() != null) {
+            getActivity().runOnUiThread(() -> {
+                if (getActivity() != null) {
+                    getActivity().setVolumeControlStream(targetStream);
+                }
+            });
+        }
+        call.resolve();
     }
 
     @PluginMethod

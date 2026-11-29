@@ -204,7 +204,12 @@ export async function persistTaskDraft(params: {
       ? alarms.find((a) => a.id === existingTask.linkedAlarmId)
       : undefined;
     const alarmId = existingAlarm?.id || existingTask?.linkedAlarmId || createId('alarm');
-    const { repeatDays, date } = deriveAlarmScheduleFromTask({
+    const {
+      recurrence: alarmRecurrence,
+      repeatDays,
+      repeatMonthDays,
+      date,
+    } = deriveAlarmScheduleFromTask({
       recurrence: draft.recurrence,
       dueDate: cleanDate,
       customRecurrenceUnit: customUnit,
@@ -219,6 +224,8 @@ export async function persistTaskDraft(params: {
       date,
       enabled: true,
       repeatDays,
+      recurrence: alarmRecurrence,
+      repeatMonthDays,
       snoozeMinutes: existingAlarm?.snoozeMinutes || 5,
       linkedReminderId: taskId,
       linkedReminderTitle: cleanTitle,
@@ -659,8 +666,8 @@ export const TaskFormFields: React.FC<TaskFormFieldsProps> = ({
                   : `Smart Reminder Sound Alert at ${formatTime12h(draft.dueTime)}`}
               </strong>
               {draft.linkAlarm
-                ? 'Loops loudly for 1 minute on Media volume, pauses active music, and includes Snooze & Dismiss in your notification drawer.'
-                : 'Plays your selected reminder sound for up to 10 seconds with Snooze 5m & Dismiss directly in your notification drawer.'}
+                ? 'Loops loudly for 1 minute using your phone’s dedicated Alarm volume (even when Media volume is muted), pauses active music, and includes Snooze & Dismiss in your notification drawer.'
+                : 'Plays your selected reminder sound on the Alarm channel for up to 10 seconds with Snooze 5m & Dismiss directly in your notification drawer.'}
             </span>
           </label>
         </div>

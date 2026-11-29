@@ -15,9 +15,15 @@ import type {
   AlarmItem,
   AudioToneCategory,
   CustomAudioTone,
+  TaskReminderItem,
 } from '../types/sanctuary';
 import { createId } from '../lib/storage';
-import { formatTime12h } from '../lib/dateUtils';
+import { formatTime12h, getTodayStr } from '../lib/dateUtils';
+import {
+  formatAlarmScheduleLabel,
+  getNextMatchingDateFromToday,
+  resolveEffectiveAlarmSchedule,
+} from '../lib/taskRecurrence';
 import { Capacitor } from '@capacitor/core';
 import {
   BUILTIN_TONES,
@@ -36,6 +42,7 @@ import { ModernTimePicker } from '../components/ModernTimePicker';
 
 interface AlarmsViewProps {
   alarms: AlarmItem[];
+  tasks?: TaskReminderItem[];
   customAudioTones: CustomAudioTone[];
   defaultNotificationSoundId: string;
   onSaveAlarm: (alarm: AlarmItem) => Promise<void>;
@@ -65,6 +72,7 @@ function cleanAudioFilename(filename: string): string {
 
 export const AlarmsView: React.FC<AlarmsViewProps> = ({
   alarms,
+  tasks = [],
   customAudioTones,
   defaultNotificationSoundId,
   onSaveAlarm,
@@ -78,7 +86,9 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
   const [editingAlarm, setEditingAlarm] = useState<AlarmItem | null>(null);
   const [label, setLabel] = useState('');
   const [time, setTime] = useState('07:30');
+  const [scheduleMode, setScheduleMode] = useState<'weekly' | 'monthly'>('weekly');
   const [repeatDays, setRepeatDays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [repeatMonthDays, setRepeatMonthDays] = useState<number[]>([]);
   const [snoozeMinutes, setSnoozeMinutes] = useState(5);
   const [selectedSoundId, setSelectedSoundId] = useState<string>(BUILTIN_TONES[0].id);
 
@@ -123,7 +133,13 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
 
   const toggleDay = (dayIdx: number) => {
     setRepeatDays((prev) =>
-      prev.includes(dayIdx) ? prev.filter((d) => d !== dayIdx) : [...prev, dayIdx].sort()
+      prev.includes(dayIdx) ? prev.filter((d) => d !== dayIdx) : [...prev, dayIdx].sort((a, b) => a - b)
+    );
+  };
+
+  const toggleMonthDay = (dayNum: number) => {
+    setRepeatMonthDays((prev) =>
+      prev.includes(dayNum) ? prev.filter((d) => d !== dayNum) : [...prev, dayNum].sort((a, b) => a - b)
     );
   };
 
@@ -192,18 +208,29 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
     setEditingAlarm(null);
     setLabel('');
     setTime('07:30');
+    setScheduleMode('weekly');
     setRepeatDays([1, 2, 3, 4, 5]);
+    setRepeatMonthDays([]);
     setSnoozeMinutes(5);
     setSelectedSoundId(BUILTIN_TONES[0].id);
     setShowAdd((v) => !v);
   };
 
   const openEditForm = (alarm: AlarmItem) => {
+    const effective = resolveEffectiveAlarmSchedule(alarm, tasks);
     setShowAdd(false);
     setEditingAlarm(alarm);
     setLabel(alarm.label);
     setTime(alarm.time);
-    setRepeatDays([...alarm.repeatDays]);
+    if (effective.repeatMonthDays.length > 0) {
+      setScheduleMode('monthly');
+      setRepeatMonthDays(effective.repeatMonthDays);
+      setRepeatDays([]);
+    } else {
+      setScheduleMode('weekly');
+      setRepeatDays(effective.repeatDays);
+      setRepeatMonthDays([]);
+    }
     setSnoozeMinutes(alarm.snoozeMinutes || 5);
     setSelectedSoundId(alarm.soundId || BUILTIN_TONES[0].id);
   };
@@ -212,18 +239,53 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
     e.preventDefault();
     if (!time) return;
 
+    const nextRepeatDays = scheduleMode === 'weekly' ? [...repeatDays].sort((a, b) => a - b) : [];
+    const nextRepeatMonthDays =
+      scheduleMode === 'monthly' && repeatMonthDays.length > 0
+        ? [...repeatMonthDays].sort((a, b) => a - b)
+        : undefined;
+
+    const nextDate =
+      nextRepeatMonthDays && nextRepeatMonthDays.length > 0
+        ? getNextMatchingDateFromToday({
+            startDate: editingAlarm?.date || getTodayStr(),
+            recurrence: 'Custom',
+            customRecurrenceUnit: 'monthly',
+            customRecurrenceMonthDays: nextRepeatMonthDays,
+          }) || getTodayStr()
+        : nextRepeatDays.length === 0
+          ? editingAlarm?.date
+          : undefined;
+
+    const prevMonthStr = (editingAlarm?.repeatMonthDays || []).join(',');
+    const nextMonthStr = (nextRepeatMonthDays || []).join(',');
     const scheduleChanged =
       !editingAlarm ||
       editingAlarm.time !== time ||
-      editingAlarm.repeatDays.join(',') !== repeatDays.join(',');
+      editingAlarm.repeatDays.join(',') !== nextRepeatDays.join(',') ||
+      prevMonthStr !== nextMonthStr;
+
+    const nextRecurrence =
+      nextRepeatDays.length === 7
+        ? 'Daily'
+        : nextRepeatDays.length > 0
+          ? 'Custom'
+          : nextRepeatMonthDays && nextRepeatMonthDays.length === 1
+            ? 'Monthly'
+            : nextRepeatMonthDays && nextRepeatMonthDays.length > 1
+              ? 'Custom'
+              : 'Once';
 
     await onSaveAlarm({
       ...(editingAlarm || {}),
       id: editingAlarm ? editingAlarm.id : createId('alarm'),
       label: label.trim() || 'Sanctuary Alarm',
       time,
+      date: nextDate,
       enabled: editingAlarm ? editingAlarm.enabled : true,
-      repeatDays,
+      repeatDays: nextRepeatDays,
+      recurrence: nextRecurrence,
+      repeatMonthDays: nextRepeatMonthDays,
       snoozeMinutes: snoozeMinutes || 5,
       soundId: selectedSoundId,
       soundName: resolveSoundName(customAudioTones, selectedSoundId),
@@ -290,27 +352,85 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
         />
       </div>
 
-      <div className="space-y-2">
-        <p className="text-xs text-[#5B6472] dark:text-[#98A2B3]">Repeat Days (leave all off for one-time)</p>
-        <div className="flex flex-wrap gap-2">
-          {WEEKDAYS.map((day, idx) => {
-            const active = repeatDays.includes(idx);
-            return (
-              <button
-                key={day}
-                type="button"
-                onClick={() => toggleDay(idx)}
-                className={`min-w-[44px] min-h-[44px] rounded-2xl text-xs font-medium transition-colors ${
-                  active
-                    ? 'bg-[#F2B8A2] text-[#0F1115] font-semibold'
-                    : 'bg-[#ECEFF3] dark:bg-[#1D212A] text-[#5B6472] dark:text-[#98A2B3] border border-slate-900/[0.08] dark:border-white/[0.06]'
-                }`}
-              >
-                {day}
-              </button>
-            );
-          })}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-[#5B6472] dark:text-[#98A2B3]">
+            {scheduleMode === 'weekly'
+              ? 'Repeat Days (leave all off for one-time)'
+              : 'Monthly Dates (repeats every month on selected dates)'}
+          </p>
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-[#ECEFF3] dark:bg-[#151822] border border-slate-900/[0.08] dark:border-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => setScheduleMode('weekly')}
+              className={`min-h-[32px] px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                scheduleMode === 'weekly'
+                  ? 'bg-[#F2B8A2] text-[#0F1115] font-semibold'
+                  : 'text-[#5B6472] dark:text-[#98A2B3]'
+              }`}
+            >
+              Weekly
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setScheduleMode('monthly');
+                if (repeatMonthDays.length === 0) {
+                  setRepeatMonthDays([new Date().getDate()]);
+                }
+              }}
+              className={`min-h-[32px] px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                scheduleMode === 'monthly'
+                  ? 'bg-[#F2B8A2] text-[#0F1115] font-semibold'
+                  : 'text-[#5B6472] dark:text-[#98A2B3]'
+              }`}
+            >
+              Monthly Dates
+            </button>
+          </div>
         </div>
+
+        {scheduleMode === 'weekly' ? (
+          <div className="flex flex-wrap gap-2">
+            {WEEKDAYS.map((day, idx) => {
+              const active = repeatDays.includes(idx);
+              return (
+                <button
+                  key={day}
+                  type="button"
+                  onClick={() => toggleDay(idx)}
+                  className={`min-w-[44px] min-h-[44px] rounded-2xl text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-[#F2B8A2] text-[#0F1115] font-semibold'
+                      : 'bg-[#ECEFF3] dark:bg-[#1D212A] text-[#5B6472] dark:text-[#98A2B3] border border-slate-900/[0.08] dark:border-white/[0.06]'
+                  }`}
+                >
+                  {day}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="grid grid-cols-7 gap-1.5">
+            {Array.from({ length: 31 }, (_, i) => i + 1).map((dayNum) => {
+              const active = repeatMonthDays.includes(dayNum);
+              return (
+                <button
+                  key={dayNum}
+                  type="button"
+                  onClick={() => toggleMonthDay(dayNum)}
+                  className={`min-h-[38px] rounded-xl text-xs font-mono-tabular transition-colors ${
+                    active
+                      ? 'bg-[#F2B8A2] text-[#0F1115] font-semibold'
+                      : 'bg-[#ECEFF3] dark:bg-[#1D212A] text-[#5B6472] dark:text-[#98A2B3] border border-slate-900/[0.08] dark:border-white/[0.06]'
+                  }`}
+                >
+                  {dayNum}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -439,15 +559,15 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
         </button>
       </header>
 
-      {diagnostics && (!diagnostics.canExactAlarms || diagnostics.mediaVolume === 0) && (
+      {diagnostics && (!diagnostics.canExactAlarms || diagnostics.alarmVolume === 0) && (
         <div
           role="status"
           className="rounded-2xl bg-[#FDF4EB] dark:bg-[#261D17] border border-[#F2B8A2]/45 px-4 py-3 text-xs text-[#913B22] dark:text-[#F5C1AD] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
         >
           <div className="space-y-0.5">
-            {diagnostics.mediaVolume === 0 && (
+            {diagnostics.alarmVolume === 0 && (
               <p className="font-medium">
-                Phone Media volume is currently muted. Use your phone’s side Volume Up button so alarms ring clearly.
+                Phone Alarm volume is currently muted. Turn up Android Alarm volume so alarms, reminders, and Event Calm alerts ring clearly (independent of Media volume).
               </p>
             )}
             {!diagnostics.canExactAlarms && (
@@ -571,12 +691,8 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                 </div>
 
                 <div className="pt-3 border-t border-slate-900/[0.08] dark:border-white/[0.06] flex items-center justify-between gap-3">
-                  <p className="text-xs text-[#5B6472] dark:text-[#98A2B3]">
-                    {alarm.repeatDays.length === 7
-                      ? 'Every day'
-                      : alarm.repeatDays.length === 0
-                        ? 'Once'
-                        : alarm.repeatDays.map((d) => WEEKDAYS[d]).join(' · ')}
+                  <p className="text-xs font-medium text-[#5B6472] dark:text-[#98A2B3]">
+                    {formatAlarmScheduleLabel(alarm, tasks)}
                   </p>
 
                   <div className="flex items-center gap-1">

@@ -180,9 +180,11 @@ export interface AlarmItem {
   id: string;
   label: string;
   time: string; // HH:MM (24h)
-  date?: string; // Optional YYYY-MM-DD for one-time date-bound task alarms
+  date?: string; // Optional YYYY-MM-DD for one-time or next monthly occurrence date
   enabled: boolean;
-  repeatDays: number[]; // 0=Sun..6=Sat, empty = once
+  repeatDays: number[]; // 0=Sun..6=Sat, empty = once or monthly
+  recurrence?: RecurrencePattern; // Preserves Weekly / Monthly / Custom / Daily / Once context
+  repeatMonthDays?: number[]; // 1..31 for Monthly or Custom monthly alarms (e.g. [2, 3, 4])
   snoozeMinutes: number;
   linkedReminderId?: string;
   linkedReminderTitle?: string;

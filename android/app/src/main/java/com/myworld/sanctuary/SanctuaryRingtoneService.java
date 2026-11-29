@@ -145,10 +145,11 @@ public class SanctuaryRingtoneService extends Service {
         stopPlaybackAndRelease();
 
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        // Use USAGE_MEDIA so Android's side Volume Up/Down rocker directly controls playback loudness!
+        // Route alarms, reminders, and calm prompts over Android's dedicated Alarm stream (USAGE_ALARM)
+        // so lowering or muting Media volume never silences scheduled alerts.
         AudioAttributes attrs = new AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build();
 
         boolean isAlarmLike = "alarm".equals(kind) || "calm".equals(kind);
@@ -170,7 +171,7 @@ public class SanctuaryRingtoneService extends Service {
                 audioManager.requestAudioFocus(audioFocusRequest);
             } else {
                 @SuppressWarnings("deprecation")
-                int ignored = audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, focusGain);
+                int ignored = audioManager.requestAudioFocus(null, AudioManager.STREAM_ALARM, focusGain);
             }
         }
 

@@ -389,34 +389,20 @@ export const SecurityGate: React.FC<SecurityGateProps> = ({
             </button>
           )}
 
-        <div className="space-y-2.5">
-          <button
-            type="button"
-            disabled={busy || activePinValue.length < 4}
-            onClick={settings ? () => void handleVerifyPin() : () => void handleSetupContinue()}
-            className={`w-full min-h-[48px] rounded-2xl font-semibold text-sm transition-all disabled:opacity-40 disabled:cursor-not-allowed active:scale-[0.99] ${accentBg}`}
-          >
-            {busy
-              ? 'Unlocking...'
-              : settings
-                ? 'Unlock with PIN'
-                : setupStep === 'create'
-                  ? 'Continue'
-                  : 'Save PIN & Enter'}
-          </button>
-
-          {settings && settings.biometricEnabled && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleBiometricUnlock()}
-              className={`w-full min-h-[46px] rounded-2xl border border-slate-900/[0.1] dark:border-white/[0.1] bg-white/85 dark:bg-[#1D212A] hover:bg-white dark:hover:bg-[#232833] text-sm font-medium ${accentText} inline-flex items-center justify-center gap-2 transition-colors`}
-            >
-              <Fingerprint className="w-4 h-4" />
-              Unlock with Fingerprint
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          disabled={busy || activePinValue.length < 4}
+          onClick={settings ? () => void handleVerifyPin() : () => void handleSetupContinue()}
+          className={`w-full min-h-[48px] rounded-2xl font-semibold text-sm transition-all disabled:opacity-40 disabled:cursor-not-allowed active:scale-[0.99] ${accentBg}`}
+        >
+          {busy
+            ? 'Unlocking...'
+            : settings
+              ? 'Unlock with PIN'
+              : setupStep === 'create'
+                ? 'Continue'
+                : 'Save PIN & Enter'}
+        </button>
 
         {settings && !showResetConfirm && (
           <button

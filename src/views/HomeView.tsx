@@ -23,7 +23,9 @@ import {
   formatTime12h,
   getDaysUntilBirthday,
   getGreetingByHour,
+  getTodayStr,
 } from '../lib/dateUtils';
+import { doesTaskMatchDate } from '../lib/taskRecurrence';
 
 interface HomeViewProps {
   userName?: string;
@@ -58,13 +60,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const featuredQuote =
     featuredQuoteProp || quotes.find((q) => q.pinnedToHome) || quotes[0] || null;
 
+  const todayStr = getTodayStr();
   const pendingTasks = tasks
-    .filter((t) => !t.completed)
+    .filter((t) => !t.completed && doesTaskMatchDate(t, todayStr))
     .sort((a, b) => {
       const order = { High: 0, Medium: 1, Low: 2 };
-      return order[a.priority] - order[b.priority];
-    })
-    .slice(0, 4);
+      if (order[a.priority] !== order[b.priority]) {
+        return order[a.priority] - order[b.priority];
+      }
+      return (a.dueTime || '99:99').localeCompare(b.dueTime || '99:99');
+    });
 
   const upcomingBirthdays = [...birthdays]
     .map((b) => ({ entry: b, info: getDaysUntilBirthday(b.birthDate) }))
@@ -244,8 +249,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </h2>
                   <p className="text-xs text-[#5B6472] dark:text-[#98A2B3] mt-0.5">
                     {pendingTasks.length === 0
-                      ? 'Everything scheduled is clear'
-                      : `${pendingTasks.length} gentle priorities waiting`}
+                      ? 'Nothing scheduled for today'
+                      : `${pendingTasks.length} ${
+                          pendingTasks.length === 1 ? 'task' : 'tasks'
+                        } scheduled for today`}
                   </p>
                 </div>
               </div>
@@ -261,7 +268,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             {pendingTasks.length === 0 ? (
               <div className="py-6 text-center">
                 <p className="text-sm text-[#5B6472] dark:text-[#98A2B3]">
-                  Your task list is serene. Add a reminder or enjoy the quiet space.
+                  Nothing scheduled for today. Check Open Tasks for upcoming days, or enjoy the quiet space.
                 </p>
               </div>
             ) : (
