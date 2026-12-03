@@ -34,6 +34,7 @@ import { exportToDevicePublicStorage } from '../lib/nativeAudio';
 import {
   checkGeminiBackendStatus,
   hasGoogleMapsKey,
+  isGeminiCompanionEnabled,
   isNativeWithoutBackend,
 } from '../lib/api';
 import { BackupRestorePreviewCard } from '../components/BackupRestorePreviewCard';
@@ -129,6 +130,7 @@ export const ExploreHubView: React.FC<ExploreHubViewProps> = ({
   } | null>(null);
   const importInputRef = React.useRef<HTMLInputElement>(null);
   const [aiAvailable, setAiAvailable] = useState<boolean>(() => !isNativeWithoutBackend());
+  const companionAvailable = isGeminiCompanionEnabled() && aiAvailable;
   const mapsAvailable = hasGoogleMapsKey();
 
   useEffect(() => {
@@ -289,10 +291,10 @@ export const ExploreHubView: React.FC<ExploreHubViewProps> = ({
       route: 'ai-chat',
       title: 'Gemini Companion',
       subtitle: 'Multi-turn thoughtful chat with tone presets and one-tap saving to Notes.',
-      meta: aiAvailable ? 'Multi-turn · Streaming' : 'Future Update',
+      meta: companionAvailable ? 'Multi-turn · Streaming' : 'Future Update',
       tone: 'rose',
       icon: MessageSquareHeart,
-      futureUpdate: !aiAvailable,
+      futureUpdate: !companionAvailable,
     },
     {
       id: 'voice-live',

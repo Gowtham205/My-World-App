@@ -25,6 +25,8 @@ public final class SanctuaryNotificationHelper {
     public static final String CHANNEL_ALARMS = "sanctuary_alarms_v2";
     public static final String CHANNEL_REMINDERS = "sanctuary_reminders_v2";
     public static final String CHANNEL_CALM = "sanctuary_calm_v2";
+    public static final String CHANNEL_HEALTH = "sanctuary_health_alerts_v1";
+    public static final String CHANNEL_STEP_TRACKER = "sanctuary_step_tracker_v1";
 
     public static final String EXTRA_SCHEDULE_ID = "sanctuary_schedule_id";
     public static final String EXTRA_NOTIF_ID = "sanctuary_notif_id";
@@ -178,6 +180,102 @@ public final class SanctuaryNotificationHelper {
         calm.setSound(null, null);
         calm.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(calm);
+
+        NotificationChannel health = new NotificationChannel(
+            CHANNEL_HEALTH,
+            "Health & Step Milestones",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        health.setDescription("Instant notifications when you reach daily step milestones and health check-ins.");
+        health.enableVibration(true);
+        health.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(health);
+
+        NotificationChannel stepTracker = new NotificationChannel(
+            CHANNEL_STEP_TRACKER,
+            "Live Step Counter",
+            NotificationManager.IMPORTANCE_LOW
+        );
+        stepTracker.setDescription("Quiet background counter keeping daily steps and milestones accurate.");
+        stepTracker.setSound(null, null);
+        stepTracker.enableVibration(false);
+        stepTracker.setShowBadge(false);
+        nm.createNotificationChannel(stepTracker);
+    }
+
+    public static void postStepMilestoneNotification(Context context, int milestone, String todayDate) {
+        if (context == null || milestone <= 0) return;
+        ensureChannels(context);
+
+        Intent tapIntent = new Intent(context, MainActivity.class);
+        tapIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        tapIntent.putExtra(EXTRA_ROUTE, "health");
+        int contentFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            contentFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        int notifId = ("health:steps:" + todayDate).hashCode();
+        PendingIntent contentPi = PendingIntent.getActivity(context, notifId, tapIntent, contentFlags);
+
+        String formattedMilestone = String.format(java.util.Locale.US, "%,d", milestone);
+        String nextTarget = String.format(java.util.Locale.US, "%,d", milestone == 1000 ? 5000 : milestone + 5000);
+        String title = formattedMilestone + " Steps Reached Today";
+        String body = milestone == 1000
+            ? "Great first 1,000 steps! Your daily movement rhythm is underway. Next milestone: 5,000 steps."
+            : "Awesome stride — you crossed " + formattedMilestone + " steps today! Next milestone: " + nextTarget + " steps.";
+
+        Notification notification = new NotificationCompat.Builder(context, CHANNEL_HEALTH)
+            .setSmallIcon(R.drawable.ic_stat_sanctuary)
+            .setColor(Color.parseColor("#9EC5AB"))
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setContentIntent(contentPi)
+            .build();
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, notification);
+        } catch (SecurityException ignored) {}
+    }
+
+    public static Notification buildStepTrackerNotification(Context context, int todaySteps) {
+        ensureChannels(context);
+
+        Intent tapIntent = new Intent(context, MainActivity.class);
+        tapIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        tapIntent.putExtra(EXTRA_ROUTE, "health");
+        int contentFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            contentFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent contentPi = PendingIntent.getActivity(context, 94105, tapIntent, contentFlags);
+
+        int safeSteps = Math.max(0, todaySteps);
+        int nextMilestone = safeSteps < 1000
+            ? 1000
+            : (safeSteps < 5000 ? 5000 : ((safeSteps / 5000) + 1) * 5000);
+        String stepsLabel = String.format(java.util.Locale.US, "%,d", safeSteps);
+        String nextLabel = String.format(java.util.Locale.US, "%,d", nextMilestone);
+
+        return new NotificationCompat.Builder(context, CHANNEL_STEP_TRACKER)
+            .setSmallIcon(R.drawable.ic_stat_sanctuary)
+            .setColor(Color.parseColor("#9EC5AB"))
+            .setContentTitle("Today’s Steps: " + stepsLabel)
+            .setContentText("Next milestone alert at " + nextLabel + " steps")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setContentIntent(contentPi)
+            .build();
     }
 
     public static Notification buildPlaybackNotification(

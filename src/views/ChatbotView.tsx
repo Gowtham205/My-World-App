@@ -13,6 +13,7 @@ import { createId } from '../lib/storage';
 import {
   checkGeminiBackendStatus,
   getApiUrl,
+  isGeminiCompanionEnabled,
   isNativeWithoutBackend,
   type BackendAvailability,
 } from '../lib/api';
@@ -84,14 +85,22 @@ export const ChatbotView: React.FC<ChatbotViewProps> = ({ onSaveToNote }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const companionEnabled = isGeminiCompanionEnabled();
   const [backendStatus, setBackendStatus] = useState<BackendAvailability>(() => ({
-    available: !isNativeWithoutBackend(),
-    reason: isNativeWithoutBackend() ? 'mobile-not-connected' : undefined,
+    available: companionEnabled && !isNativeWithoutBackend(),
+    reason: isNativeWithoutBackend() ? 'mobile-not-connected' : 'unavailable',
   }));
 
   const threadEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (!companionEnabled) {
+      setBackendStatus({
+        available: false,
+        reason: isNativeWithoutBackend() ? 'mobile-not-connected' : 'unavailable',
+      });
+      return;
+    }
     let active = true;
     void checkGeminiBackendStatus().then((res) => {
       if (active) setBackendStatus(res);
@@ -99,7 +108,7 @@ export const ChatbotView: React.FC<ChatbotViewProps> = ({ onSaveToNote }) => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [companionEnabled]);
 
   useEffect(() => {
     try {
@@ -322,14 +331,16 @@ export const ChatbotView: React.FC<ChatbotViewProps> = ({ onSaveToNote }) => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowSettings((v) => !v)}
-            className="min-h-[44px] px-4 rounded-2xl bg-white/85 dark:bg-[#1A1F2B] hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.06] border border-slate-900/[0.10] dark:border-white/[0.08] text-xs font-medium text-[#111827] dark:text-[#F1F3F6] inline-flex items-center gap-2"
-          >
-            <SlidersHorizontal className="w-4 h-4 text-[#5B4D8A] dark:text-[#BEB4DC]" />
-            Tone & Model
-          </button>
+          {companionEnabled && (
+            <button
+              type="button"
+              onClick={() => setShowSettings((v) => !v)}
+              className="min-h-[44px] px-4 rounded-2xl bg-white/85 dark:bg-[#1A1F2B] hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.06] border border-slate-900/[0.10] dark:border-white/[0.08] text-xs font-medium text-[#111827] dark:text-[#F1F3F6] inline-flex items-center gap-2"
+            >
+              <SlidersHorizontal className="w-4 h-4 text-[#5B4D8A] dark:text-[#BEB4DC]" />
+              Tone & Model
+            </button>
+          )}
           {messages.length > 0 && (
             <button
               type="button"
@@ -424,15 +435,15 @@ export const ChatbotView: React.FC<ChatbotViewProps> = ({ onSaveToNote }) => {
         </section>
       )}
 
-      {!backendStatus.available && (
+      {(!companionEnabled || !backendStatus.available) && (
         <FutureFeatureBanner
-          title={
-            backendStatus.reason === 'mobile-not-connected'
-              ? 'Mobile App Support — Coming in a Future Update'
-              : 'Gemini Companion — Coming in a Future Update'
+          title="Gemini Companion — Coming in a Future Update"
+          description="AI companion conversations are not yet enabled in this version and will be released in a future update."
+          note={
+            messages.length > 0
+              ? 'Your saved local conversations below remain readable, copyable, and exportable to Personal Notes.'
+              : 'All offline features—Notes, Vault, Tasks, Calendar, Alarms, Health Monitor, and Soundscapes—work 100% locally on your device.'
           }
-          description="AI companion conversations are not yet enabled in this mobile/standalone build and will be released in a future update."
-          note="Your saved local conversations remain readable, copyable, and exportable to Personal Notes."
         />
       )}
 
@@ -451,7 +462,7 @@ export const ChatbotView: React.FC<ChatbotViewProps> = ({ onSaveToNote }) => {
         </p>
       )}
 
-      {/* Conversation Thread */}
+      {(companionEnabled || messages.length > 0) && (
       <div className="rounded-3xl bg-white/85 dark:bg-[#181C26]/90 border border-[#BEB4DC]/30 dark:border-white/[0.08] flex flex-col h-[calc(100dvh-21rem)] min-h-[380px] max-h-[640px] shadow-xs">
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
           {messages.length === 0 ? (
@@ -541,38 +552,41 @@ export const ChatbotView: React.FC<ChatbotViewProps> = ({ onSaveToNote }) => {
           <div ref={threadEndRef} />
         </div>
 
-        <form
-          onSubmit={handleSend}
-          className="p-3 sm:p-4 border-t border-slate-900/[0.08] dark:border-white/[0.06] flex items-end gap-2.5"
-        >
-          <textarea
-            rows={1}
-            value={input}
-            disabled={!backendStatus.available}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void handleSend();
-              }
-            }}
-            placeholder={
-              backendStatus.available
-                ? 'Share what is on your mind...'
-                : 'Coming in a future update...'
-            }
-            className="flex-1 min-h-[44px] max-h-32 px-4 py-2.5 rounded-2xl bg-[#ECEFF3] dark:bg-[#1D212A] border border-slate-900/[0.10] dark:border-white/[0.08] text-sm text-[#111827] dark:text-[#F1F3F6] placeholder-[#5B6472]/70 dark:placeholder-[#98A2B3]/70 resize-none focus:outline-none focus:border-[#BEB4DC]/50 disabled:opacity-50"
-          />
-          <button
-            type="submit"
-            disabled={!backendStatus.available || isStreaming || !input.trim()}
-            className="min-w-[48px] min-h-[44px] px-4 rounded-2xl bg-[#BEB4DC] hover:bg-[#AFA3D4] disabled:opacity-40 text-[#0F1115] text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+        {companionEnabled && (
+          <form
+            onSubmit={handleSend}
+            className="p-3 sm:p-4 border-t border-slate-900/[0.08] dark:border-white/[0.06] flex items-end gap-2.5"
           >
-            <Send className="w-4 h-4" />
-            <span className="hidden sm:inline">{isStreaming ? 'Replying' : 'Send'}</span>
-          </button>
-        </form>
+            <textarea
+              rows={1}
+              value={input}
+              disabled={!backendStatus.available}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
+              placeholder={
+                backendStatus.available
+                  ? 'Share what is on your mind...'
+                  : 'Coming in a future update...'
+              }
+              className="flex-1 min-h-[44px] max-h-32 px-4 py-2.5 rounded-2xl bg-[#ECEFF3] dark:bg-[#1D212A] border border-slate-900/[0.10] dark:border-white/[0.08] text-sm text-[#111827] dark:text-[#F1F3F6] placeholder-[#5B6472]/70 dark:placeholder-[#98A2B3]/70 resize-none focus:outline-none focus:border-[#BEB4DC]/50 disabled:opacity-50"
+            />
+            <button
+              type="submit"
+              disabled={!backendStatus.available || isStreaming || !input.trim()}
+              className="min-w-[48px] min-h-[44px] px-4 rounded-2xl bg-[#BEB4DC] hover:bg-[#AFA3D4] disabled:opacity-40 text-[#0F1115] text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Send className="w-4 h-4" />
+              <span className="hidden sm:inline">{isStreaming ? 'Replying' : 'Send'}</span>
+            </button>
+          </form>
+        )}
       </div>
+      )}
 
       <ConfirmDialog
         open={confirmClearOpen}

@@ -106,6 +106,7 @@ public class SanctuaryStepsMidnightReceiver extends BroadcastReceiver {
                 listenerRef[0],
                 stepCounter,
                 SensorManager.SENSOR_DELAY_FASTEST,
+                0,
                 handler
             );
             if (!registered) {

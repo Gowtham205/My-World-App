@@ -123,8 +123,11 @@ import {
 } from './lib/nativeAudio';
 import {
   attachNativeStepsListener,
+  drainNativeStepMilestones,
   getNativeStepStatus,
   requestNativeStepTracking,
+  syncNativeHandledMilestones,
+  type NativeStepMilestoneEvent,
 } from './lib/nativeSteps';
 import { getReachedStepMilestones, isWeightRecheckDue } from './lib/healthMonitor';
 import { deletePrivateMediaFile } from './lib/privateMediaStorage';
@@ -429,10 +432,67 @@ export function App() {
 
   const pushInboxNotification = useCallback(
     (incoming: Omit<AppNotificationItem, 'id'> | AppNotificationItem) => {
+      const getEntityPrefix = (key: string): string | null => {
+        const match = key.match(/^(alarm|task|calm):([^:]+):/);
+        if (match) return `${match[1]}:${match[2]}:`;
+        return null;
+      };
+
+      const incomingSchedMs = new Date(incoming.scheduledAt).getTime();
+      const incomingCreatedMs = new Date(incoming.createdAt).getTime();
+      const incomingRefMs = !Number.isNaN(incomingSchedMs)
+        ? incomingSchedMs
+        : !Number.isNaN(incomingCreatedMs)
+          ? incomingCreatedMs
+          : Date.now();
+      const entityPrefix = getEntityPrefix(incoming.dedupeKey);
+      const isAutoCycleUpdate =
+        Boolean(entityPrefix) &&
+        (incoming.dedupeKey.includes(':autosnooze:') ||
+          incoming.dedupeKey.includes(':exhausted:'));
+
       setInboxNotifications((prev) => {
         if (prev.some((n) => n.dedupeKey === incoming.dedupeKey)) {
           return prev;
         }
+
+        if (entityPrefix) {
+          const proximityMs = entityPrefix.startsWith('calm:') ? 90_000 : 4 * 60_000;
+          const nearbyIdx = prev.findIndex((item) => {
+            if (!item.dedupeKey.startsWith(entityPrefix)) return false;
+            const itemSchedMs = new Date(item.scheduledAt).getTime();
+            const itemCreatedMs = new Date(item.createdAt).getTime();
+            return (
+              (!Number.isNaN(itemSchedMs) &&
+                Math.abs(itemSchedMs - incomingRefMs) <= proximityMs) ||
+              (!Number.isNaN(itemCreatedMs) &&
+                Math.abs(itemCreatedMs - incomingRefMs) <= proximityMs) ||
+              (!Number.isNaN(itemCreatedMs) &&
+                !Number.isNaN(incomingCreatedMs) &&
+                Math.abs(itemCreatedMs - incomingCreatedMs) <= 120_000)
+            );
+          });
+
+          if (nearbyIdx !== -1) {
+            if (isAutoCycleUpdate) {
+              const next = prev.map((item, idx) =>
+                idx === nearbyIdx
+                  ? {
+                      ...item,
+                      status: incoming.status,
+                      title: incoming.title,
+                      body: incoming.body,
+                      read: incoming.read,
+                    }
+                  : item
+              );
+              saveNotificationHistory(next);
+              return next;
+            }
+            return prev;
+          }
+        }
+
         const entry: AppNotificationItem =
           'id' in incoming ? incoming : { ...incoming, id: createId('notif') };
         const next = [entry, ...prev].slice(0, 80);
@@ -725,7 +785,7 @@ export function App() {
 
   // Step milestones helper (1,000 steps first, then every 5,000 steps)
   const checkAndDispatchStepMilestones = useCallback(
-    (steps: number) => {
+    (steps: number, options?: { skipOsNotification?: boolean }) => {
       const today = getTodayStr();
       const reached = getReachedStepMilestones(steps);
       if (reached.length === 0) return;
@@ -739,6 +799,10 @@ export function App() {
         }
       }
       if (newlyReached.length === 0) return;
+
+      if (Capacitor.isNativePlatform()) {
+        void syncNativeHandledMilestones(today, reached);
+      }
 
       const highest = newlyReached[newlyReached.length - 1];
       const dedupeKey = `health:steps:${today}:${highest}`;
@@ -760,15 +824,45 @@ export function App() {
         route: 'health',
       });
 
-      void sendSystemNotification({
-        dedupeKey,
-        slotSeed: `health:steps:${today}`,
-        title,
-        body,
-        channel: 'health',
+      if (!options?.skipOsNotification) {
+        void sendSystemNotification({
+          dedupeKey,
+          slotSeed: `health:steps:${today}`,
+          title,
+          body,
+          channel: 'health',
+          route: 'health',
+          entityId: String(highest),
+          replaceInPlace: true,
+        });
+      }
+    },
+    [pushInboxNotification]
+  );
+
+  const handleNativeStepMilestone = useCallback(
+    (ev: NativeStepMilestoneEvent) => {
+      const targetDate = ev.date || getTodayStr();
+      const allReached =
+        Array.isArray(ev.reachedMilestones) && ev.reachedMilestones.length > 0
+          ? ev.reachedMilestones
+          : [ev.milestone];
+      for (const m of allReached) {
+        if (m > 0) {
+          markHealthMilestoneSent(`steps:${targetDate}:${m}`);
+        }
+      }
+      const eventIso = new Date(ev.timestampMs || Date.now()).toISOString();
+      pushInboxNotification({
+        dedupeKey: ev.dedupeKey || `health:steps:${targetDate}:${ev.milestone}`,
+        kind: 'health',
+        status: 'delivered',
+        title: ev.title || `${ev.milestone.toLocaleString()} Steps Reached Today`,
+        body: ev.body || 'Daily step milestone reached.',
+        scheduledAt: eventIso,
+        createdAt: eventIso,
+        read: false,
         route: 'health',
-        entityId: String(highest),
-        replaceInPlace: true,
       });
     },
     [pushInboxNotification]
@@ -827,7 +921,7 @@ export function App() {
         if (merged !== currentStored || !hasEntry) {
           const updatedMap = saveDailyStepsForDate(targetDate, merged);
           setDailyStepsByDate(updatedMap);
-          checkAndDispatchStepMilestones(merged);
+          checkAndDispatchStepMilestones(merged, { skipOsNotification: available && Boolean(permGranted) });
         }
       } else if (!hasEntry) {
         const updatedMap = saveDailyStepsForDate(targetDate, 0);
@@ -835,15 +929,30 @@ export function App() {
       }
     };
 
-    const refreshSteps = () => {
-      void getNativeStepStatus().then((status) => {
-        applySensorSteps(
-          status.todaySteps,
-          status.sensorAvailable,
-          status.permissionGranted,
-          status.date
-        );
-      });
+    const syncPendingAndRefreshSteps = async () => {
+      const today = getTodayStr();
+      const storedToday = getDailyStepsByDate()[today] || 0;
+      const alreadySentToday = getReachedStepMilestones(storedToday).filter((m) =>
+        hasHealthMilestoneSent(`steps:${today}:${m}`)
+      );
+      if (alreadySentToday.length > 0) {
+        await syncNativeHandledMilestones(today, alreadySentToday);
+      }
+
+      const pendingMilestones = await drainNativeStepMilestones();
+      if (active) {
+        for (const ev of pendingMilestones) {
+          handleNativeStepMilestone(ev);
+        }
+      }
+
+      const status = await getNativeStepStatus();
+      applySensorSteps(
+        status.todaySteps,
+        status.sensorAvailable,
+        status.permissionGranted,
+        status.date
+      );
     };
 
     const scheduleMidnightRefresh = () => {
@@ -863,28 +972,35 @@ export function App() {
       const delay = Math.max(1000, nextMidnight.getTime() - now.getTime());
       midnightTimer = window.setTimeout(() => {
         if (!active) return;
-        refreshSteps();
+        void syncPendingAndRefreshSteps();
         scheduleMidnightRefresh();
       }, delay);
     };
 
-    refreshSteps();
+    void syncPendingAndRefreshSteps();
     scheduleMidnightRefresh();
 
-    const detach = attachNativeStepsListener((ev) => {
-      applySensorSteps(ev.todaySteps, ev.sensorAvailable, true, ev.date);
-    });
+    const detach = attachNativeStepsListener(
+      (ev) => {
+        applySensorSteps(ev.todaySteps, ev.sensorAvailable, true, ev.date);
+      },
+      (milestoneEv) => {
+        if (active) {
+          handleNativeStepMilestone(milestoneEv);
+        }
+      }
+    );
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        refreshSteps();
+        void syncPendingAndRefreshSteps();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
     const appStateHandle = CapApp.addListener('appStateChange', ({ isActive }) => {
       if (isActive) {
-        refreshSteps();
+        void syncPendingAndRefreshSteps();
       }
     }).catch(() => null);
 
@@ -897,7 +1013,7 @@ export function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
       void appStateHandle.then((h) => h?.remove());
     };
-  }, [ready, checkAndDispatchStepMilestones]);
+  }, [ready, checkAndDispatchStepMilestones, handleNativeStepMilestone]);
 
   // Check if periodic weight recheck reminder (default every 30 days) is due
   useEffect(() => {
@@ -973,6 +1089,7 @@ export function App() {
                           route: 'health',
                           kind: 'health',
                           slotSeed: 'health:weight-recheck',
+                          dedupeKey: 'health:weight-recheck',
                         },
                         schedule: {
                           at,
@@ -1009,6 +1126,10 @@ export function App() {
       sensorAvailable: status.sensorAvailable,
       permissionGranted: status.permissionGranted,
     });
+    const pendingMilestones = await drainNativeStepMilestones();
+    for (const ev of pendingMilestones) {
+      handleNativeStepMilestone(ev);
+    }
     const targetDate = status.date || getTodayStr();
     const currentMap = getDailyStepsByDate();
     const hasEntry = Object.prototype.hasOwnProperty.call(currentMap, targetDate);
@@ -1017,12 +1138,14 @@ export function App() {
       const merged = Math.max(currentStored, status.todaySteps);
       const updatedMap = saveDailyStepsForDate(targetDate, merged);
       setDailyStepsByDate(updatedMap);
-      checkAndDispatchStepMilestones(merged);
+      checkAndDispatchStepMilestones(merged, {
+        skipOsNotification: status.sensorAvailable && status.permissionGranted,
+      });
     } else if (!hasEntry) {
       const updatedMap = saveDailyStepsForDate(targetDate, 0);
       setDailyStepsByDate(updatedMap);
     }
-  }, [checkAndDispatchStepMilestones]);
+  }, [checkAndDispatchStepMilestones, handleNativeStepMilestone]);
 
   // Listen for Google Maps Platform Case A quota exhaustion events globally
   useEffect(() => {
@@ -1060,11 +1183,22 @@ export function App() {
         const minuteKey = ev.minuteKey || '';
         if (ev.kind === 'alarm') {
           const matched = alarmsRef.current.find((a) => a.id === ev.entityId);
+          let canonicalMinuteKey = minuteKey;
+          if (matched && minuteKey && !matched.snoozedUntilDate && matched.time) {
+            const evDate = minuteKey.slice(0, 10);
+            const [eh, em] = minuteKey.slice(11, 16).split(':').map(Number);
+            const [ah, am] = matched.time.split(':').map(Number);
+            if (![eh, em, ah, am].some((n) => Number.isNaN(n))) {
+              if (Math.abs(eh * 60 + em - (ah * 60 + am)) <= 5) {
+                canonicalMinuteKey = `${evDate}T${matched.time}`;
+              }
+            }
+          }
           if (matched) {
             const nextState = getNextAlarmStateAfterFire(matched, tasksRef.current);
             const updated: AlarmItem = {
               ...matched,
-              lastTriggeredMinute: minuteKey || matched.lastTriggeredMinute,
+              lastTriggeredMinute: canonicalMinuteKey || matched.lastTriggeredMinute,
               snoozedUntilDate: undefined,
               snoozedUntilTime: undefined,
               enabled: nextState.enabled,
@@ -1078,9 +1212,9 @@ export function App() {
               setRingingStartedAtMs(ev.timestampMs || now);
             }
           }
-          if (minuteKey) {
+          if (canonicalMinuteKey) {
             pushInboxNotification({
-              dedupeKey: `alarm:${ev.entityId}:${minuteKey}`,
+              dedupeKey: `alarm:${ev.entityId}:${canonicalMinuteKey}`,
               kind: 'alarm',
               status: 'delivered',
               title: ev.title || 'Sanctuary Alarm',
@@ -3430,6 +3564,8 @@ export function App() {
               birthdays={birthdays}
               eventSessions={eventSessions}
               activeEventSession={activeEventSession}
+              healthProfile={healthProfile}
+              todaySteps={dailyStepsByDate[getTodayStr()] || 0}
               onNavigate={navigateTo}
               onShuffleQuote={handleShuffleHomeQuote}
               onToggleTask={async (id) => {

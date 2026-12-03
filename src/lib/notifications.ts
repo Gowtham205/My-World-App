@@ -932,6 +932,24 @@ export function attachNotificationListeners(callbacks: {
 }
 
 /**
+ * Checks whether `minuteKey` (`YYYY-MM-DDTHH:mm`) falls within `windowMinutes`
+ * of the `targetDate` + `targetTime` (`YYYY-MM-DD`, `HH:mm`).
+ */
+function isMinuteKeyNearTarget(
+  minuteKey: string | undefined,
+  targetDate: string,
+  targetTime: string,
+  windowMinutes = 5
+): boolean {
+  if (!minuteKey || !minuteKey.startsWith(`${targetDate}T`)) return false;
+  const keyTime = minuteKey.slice(targetDate.length + 1, targetDate.length + 6);
+  const [kh, km] = keyTime.split(':').map(Number);
+  const [th, tm] = targetTime.split(':').map(Number);
+  if ([kh, km, th, tm].some((n) => Number.isNaN(n))) return false;
+  return Math.abs(kh * 60 + km - (th * 60 + tm)) <= windowMinutes;
+}
+
+/**
  * Reconciles alarms, task reminders, Event Calm check-ins, and today's birthdays
  * that passed while the app was closed or missed, returning new deduplicated items
  * to add to the in-app Notification Bell inbox.
@@ -954,9 +972,40 @@ export function collectMissedAndTodayInboxItems(params: {
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
     now.getDate()
   ).padStart(2, '0')}`;
-  const todayWeekday = now.getDay();
   const oneMinuteAgoMs = nowMs - 60 * 1000;
   const sevenDaysAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+
+  const hasNearEntityMatch = (
+    entityPrefix: string,
+    targetDate: string,
+    targetTime: string,
+    targetMs: number,
+    windowMs: number
+  ): boolean => {
+    const windowMins = Math.max(1, Math.round(windowMs / 60_000));
+    for (const key of existingKeys) {
+      if (!key.startsWith(entityPrefix)) continue;
+      const tail = key.slice(entityPrefix.length);
+      if (isMinuteKeyNearTarget(tail, targetDate, targetTime, windowMins)) {
+        return true;
+      }
+      if (tail.startsWith('autosnooze:') || tail.startsWith('exhausted:')) {
+        const autoTail = tail.replace(/^(autosnooze|exhausted):/, '');
+        if (isMinuteKeyNearTarget(autoTail, targetDate, targetTime, windowMins + 2)) {
+          return true;
+        }
+      }
+    }
+    return params.existingHistory.some((item) => {
+      if (!item.dedupeKey.startsWith(entityPrefix)) return false;
+      const schedMs = new Date(item.scheduledAt).getTime();
+      const createdMs = new Date(item.createdAt).getTime();
+      return (
+        (!Number.isNaN(schedMs) && Math.abs(schedMs - targetMs) <= windowMs) ||
+        (!Number.isNaN(createdMs) && Math.abs(createdMs - targetMs) <= windowMs)
+      );
+    });
+  };
 
   const pushIfNew = (item: Omit<AppNotificationItem, 'id'>) => {
     if (existingKeys.has(item.dedupeKey)) return;
@@ -981,7 +1030,23 @@ export function collectMissedAndTodayInboxItems(params: {
       (!Number.isNaN(createdMs) ? createdMs <= scheduledDt.getTime() : true)
     ) {
       const minuteKey = `${todayStr}T${alarm.time}`;
-      if (alarm.lastTriggeredMinute === minuteKey) continue;
+      if (
+        alarm.lastTriggeredMinute === minuteKey ||
+        isMinuteKeyNearTarget(alarm.lastTriggeredMinute, todayStr, alarm.time, 5)
+      ) {
+        continue;
+      }
+      if (
+        hasNearEntityMatch(
+          `alarm:${alarm.id}:`,
+          todayStr,
+          alarm.time,
+          scheduledDt.getTime(),
+          5 * 60_000
+        )
+      ) {
+        continue;
+      }
 
       const dedupeKey = `alarm:${alarm.id}:${minuteKey}`;
       pushIfNew({
@@ -1009,7 +1074,23 @@ export function collectMissedAndTodayInboxItems(params: {
     const dueMs = dueDt.getTime();
     if (dueMs < oneMinuteAgoMs && dueMs >= sevenDaysAgoMs) {
       const minuteKey = `${task.dueDate}T${task.dueTime}`;
-      if (task.lastNotifiedMinute === minuteKey) continue;
+      if (
+        task.lastNotifiedMinute === minuteKey ||
+        isMinuteKeyNearTarget(task.lastNotifiedMinute, task.dueDate, task.dueTime, 5)
+      ) {
+        continue;
+      }
+      if (
+        hasNearEntityMatch(
+          `task:${task.id}:`,
+          task.dueDate,
+          task.dueTime,
+          dueMs,
+          5 * 60_000
+        )
+      ) {
+        continue;
+      }
 
       pushIfNew({
         dedupeKey: `task:${task.id}:${minuteKey}`,
@@ -1044,7 +1125,25 @@ export function collectMissedAndTodayInboxItems(params: {
 
     for (const slotDt of missedSlots) {
       const minuteKey = getCurrentMinuteKey(slotDt);
-      if (session.lastCheckInMinute === minuteKey) continue;
+      const slotDate = minuteKey.slice(0, 10);
+      const slotTime = minuteKey.slice(11, 16);
+      if (
+        session.lastCheckInMinute === minuteKey ||
+        isMinuteKeyNearTarget(session.lastCheckInMinute, slotDate, slotTime, 1)
+      ) {
+        continue;
+      }
+      if (
+        hasNearEntityMatch(
+          `calm:${session.id}:`,
+          slotDate,
+          slotTime,
+          slotDt.getTime(),
+          90_000
+        )
+      ) {
+        continue;
+      }
 
       pushIfNew({
         dedupeKey: `calm:${session.id}:${minuteKey}`,

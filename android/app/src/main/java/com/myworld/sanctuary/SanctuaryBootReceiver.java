@@ -11,5 +11,6 @@ public class SanctuaryBootReceiver extends BroadcastReceiver {
         SanctuaryNotificationHelper.ensureChannels(context);
         SanctuaryNotificationHelper.rescheduleAllFromStore(context);
         SanctuaryStepsPlugin.scheduleNextMidnightSnapshot(context);
+        SanctuaryStepsPlugin.ensureStepServiceRunning(context);
     }
 }

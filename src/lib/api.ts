@@ -23,6 +23,10 @@ export function hasGoogleMapsKey(): boolean {
   return Boolean((import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim());
 }
 
+export function isGeminiCompanionEnabled(): boolean {
+  return (import.meta.env.VITE_ENABLE_GEMINI_COMPANION as string | undefined)?.trim() === 'true';
+}
+
 export function getApiUrl(path: string): string {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const base = getConfiguredBaseUrl();

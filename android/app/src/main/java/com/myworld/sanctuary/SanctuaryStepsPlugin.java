@@ -14,6 +14,7 @@ import android.hardware.SensorManager;
 import android.os.Build;
 import android.os.SystemClock;
 import androidx.core.content.ContextCompat;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -24,9 +25,17 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import java.lang.ref.WeakReference;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 @CapacitorPlugin(
     name = "SanctuarySteps",
@@ -45,6 +54,8 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
     private static final String KEY_PRE_REBOOT_TODAY = "pre_reboot_today_steps";
     private static final String KEY_LAST_CUMULATIVE = "last_cumulative";
     private static final String KEY_LAST_CUMULATIVE_TIME = "last_cumulative_time_ms";
+    private static final String KEY_NOTIFIED_MILESTONES_PREFIX = "notified_milestones_";
+    private static final String KEY_PENDING_MILESTONES = "pending_milestones_json";
     private static final int MIDNIGHT_ALARM_REQ_CODE = 94102;
     private static final Object STEPS_LOCK = new Object();
 
@@ -54,6 +65,7 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
     private Sensor stepCounterSensor;
     private Sensor stepDetectorSensor;
     private boolean listenerRegistered = false;
+    private volatile boolean isResumed = false;
 
     @Override
     public void load() {
@@ -68,21 +80,31 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
         if (hasActivityPermission(getContext())) {
             registerStepListeners();
             flushSensors();
+            ensureStepServiceRunning(getContext());
         }
     }
 
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
+        isResumed = true;
         scheduleNextMidnightSnapshot(getContext());
         if (hasActivityPermission(getContext())) {
             registerStepListeners();
             flushSensors();
+            ensureStepServiceRunning(getContext());
         }
     }
 
     @Override
+    protected void handleOnPause() {
+        isResumed = false;
+        super.handleOnPause();
+    }
+
+    @Override
     protected void handleOnDestroy() {
+        isResumed = false;
         unregisterStepListeners();
         SanctuaryStepsPlugin current = activeInstance.get();
         if (current == this) {
@@ -102,6 +124,21 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
         ) == PackageManager.PERMISSION_GRANTED;
     }
 
+    public static void ensureStepServiceRunning(Context context) {
+        if (context == null || !hasActivityPermission(context)) return;
+        Context appContext = context.getApplicationContext();
+        SensorManager sm = (SensorManager) appContext.getSystemService(Context.SENSOR_SERVICE);
+        if (sm == null) return;
+        boolean hasSensor = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null
+            || sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) != null;
+        if (!hasSensor) return;
+
+        try {
+            Intent svc = new Intent(appContext, SanctuaryStepService.class);
+            ContextCompat.startForegroundService(appContext, svc);
+        } catch (Throwable ignored) {}
+    }
+
     private void registerStepListeners() {
         if (listenerRegistered || sensorManager == null) return;
         boolean anyRegistered = false;
@@ -109,13 +146,16 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
             anyRegistered |= sensorManager.registerListener(
                 this,
                 stepCounterSensor,
-                SensorManager.SENSOR_DELAY_UI
+                SensorManager.SENSOR_DELAY_FASTEST,
+                0
             );
-        } else if (stepDetectorSensor != null) {
+        }
+        if (stepDetectorSensor != null) {
             anyRegistered |= sensorManager.registerListener(
                 this,
                 stepDetectorSensor,
-                SensorManager.SENSOR_DELAY_NORMAL
+                SensorManager.SENSOR_DELAY_FASTEST,
+                0
             );
         }
         listenerRegistered = anyRegistered;
@@ -231,9 +271,132 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
         }
     }
 
+    private static List<Integer> getReachedMilestones(int steps) {
+        List<Integer> list = new ArrayList<>();
+        if (steps < 1000) return list;
+        list.add(1000);
+        for (int m = 5000; m <= steps && m <= 100000; m += 5000) {
+            list.add(m);
+        }
+        return list;
+    }
+
+    private static Set<Integer> readNotifiedMilestones(SharedPreferences prefs, String dateStr) {
+        Set<Integer> set = new HashSet<>();
+        String raw = prefs.getString(KEY_NOTIFIED_MILESTONES_PREFIX + dateStr, "");
+        if (raw == null || raw.isEmpty()) return set;
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) continue;
+            try {
+                set.add(Integer.parseInt(trimmed));
+            } catch (NumberFormatException ignored) {}
+        }
+        return set;
+    }
+
+    private static void saveNotifiedMilestones(
+        SharedPreferences prefs,
+        String today,
+        Set<Integer> set
+    ) {
+        StringBuilder sb = new StringBuilder();
+        for (Integer m : set) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(m);
+        }
+        SharedPreferences.Editor editor = prefs.edit();
+        String currentKey = KEY_NOTIFIED_MILESTONES_PREFIX + today;
+        editor.putString(currentKey, sb.toString());
+
+        Map<String, ?> all = prefs.getAll();
+        for (String key : all.keySet()) {
+            if (key.startsWith(KEY_NOTIFIED_MILESTONES_PREFIX) && !key.equals(currentKey)) {
+                editor.remove(key);
+            }
+        }
+        editor.apply();
+    }
+
+    private static void queuePendingMilestone(SharedPreferences prefs, JSONObject ev) {
+        String raw = prefs.getString(KEY_PENDING_MILESTONES, "[]");
+        JSONArray arr;
+        try {
+            arr = new JSONArray(raw);
+        } catch (JSONException e) {
+            arr = new JSONArray();
+        }
+        arr.put(ev);
+        if (arr.length() > 30) {
+            JSONArray trimmed = new JSONArray();
+            for (int i = arr.length() - 30; i < arr.length(); i++) {
+                trimmed.put(arr.opt(i));
+            }
+            arr = trimmed;
+        }
+        prefs.edit().putString(KEY_PENDING_MILESTONES, arr.toString()).apply();
+    }
+
+    private static void checkAndDispatchMilestones(
+        Context context,
+        SharedPreferences prefs,
+        String today,
+        int updatedSteps
+    ) {
+        if (context == null || updatedSteps < 1000) return;
+        List<Integer> reached = getReachedMilestones(updatedSteps);
+        if (reached.isEmpty()) return;
+
+        Set<Integer> alreadyNotified = readNotifiedMilestones(prefs, today);
+        List<Integer> newlyReached = new ArrayList<>();
+        for (Integer milestone : reached) {
+            if (!alreadyNotified.contains(milestone)) {
+                alreadyNotified.add(milestone);
+                newlyReached.add(milestone);
+            }
+        }
+        if (newlyReached.isEmpty()) return;
+
+        saveNotifiedMilestones(prefs, today, alreadyNotified);
+
+        int highest = newlyReached.get(newlyReached.size() - 1);
+        SanctuaryNotificationHelper.postStepMilestoneNotification(context, highest, today);
+
+        String formattedMilestone = String.format(Locale.US, "%,d", highest);
+        String nextTarget = String.format(Locale.US, "%,d", highest == 1000 ? 5000 : highest + 5000);
+        String title = formattedMilestone + " Steps Reached Today";
+        String body = highest == 1000
+            ? "Great first 1,000 steps! Your daily movement rhythm is underway. Next milestone: 5,000 steps."
+            : "Awesome stride — you crossed " + formattedMilestone + " steps today! Next milestone: " + nextTarget + " steps.";
+
+        try {
+            JSONObject ev = new JSONObject();
+            ev.put("milestone", highest);
+            JSONArray arr = new JSONArray();
+            for (Integer m : newlyReached) {
+                arr.put(m);
+            }
+            ev.put("reachedMilestones", arr);
+            ev.put("todaySteps", updatedSteps);
+            ev.put("date", today);
+            ev.put("dedupeKey", "health:steps:" + today + ":" + highest);
+            ev.put("title", title);
+            ev.put("body", body);
+            ev.put("timestampMs", System.currentTimeMillis());
+
+            SanctuaryStepsPlugin instance = activeInstance.get();
+            if (instance != null && instance.isResumed && instance.hasListeners("stepMilestone")) {
+                JSObject payload = JSObject.fromJSONObject(ev);
+                instance.notifyListeners("stepMilestone", payload, false);
+            } else {
+                queuePendingMilestone(prefs, ev);
+            }
+        } catch (JSONException ignored) {}
+    }
+
     public static int recordHardwareCounter(Context context, long cumulative) {
         synchronized (STEPS_LOCK) {
-            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             String today = todayKey();
             String savedDate = prefs.getString(KEY_SAVED_DATE, "");
             long dayBaseline = prefs.getLong(KEY_DAY_BASELINE, -1L);
@@ -250,12 +413,9 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
             if (!today.equals(savedDate)) {
                 preRebootToday = 0;
                 if (bootTimeMs >= todayMidnightMs) {
-                    // Phone booted today, so every step in the hardware counter since boot happened today.
                     dayBaseline = 0L;
                     updatedSteps = (int) Math.min(250_000L, Math.max(0L, cumulative));
                 } else {
-                    // Fresh calendar day: anchor today's baseline to current cumulative count so
-                    // yesterday's unrecorded evening steps never leak into today.
                     dayBaseline = cumulative;
                     updatedSteps = 0;
                 }
@@ -272,7 +432,6 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
                         preRebootToday = 0;
                         dayBaseline = 0L;
                     } else {
-                        // First reading after day reset fallback or mid-day upgrade: anchor baseline cleanly.
                         preRebootToday = prevTodaySteps;
                         dayBaseline = cumulative;
                     }
@@ -295,13 +454,14 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
                 .putLong(KEY_LAST_CUMULATIVE_TIME, nowMs)
                 .apply();
 
+            checkAndDispatchMilestones(context, prefs, today, updatedSteps);
             return updatedSteps;
         }
     }
 
-    private static int recordFallbackDetectorStep(Context context, int stepIncrement) {
+    public static int recordFallbackDetectorStep(Context context, int stepIncrement) {
         synchronized (STEPS_LOCK) {
-            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             String today = todayKey();
             String savedDate = prefs.getString(KEY_SAVED_DATE, "");
             int currentTodaySteps = today.equals(savedDate) ? Math.max(0, prefs.getInt(KEY_TODAY_STEPS, 0)) : 0;
@@ -311,6 +471,7 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
                 .putInt(KEY_TODAY_STEPS, updatedSteps)
                 .putInt(KEY_PRE_REBOOT_TODAY, 0)
                 .apply();
+            checkAndDispatchMilestones(context, prefs, today, updatedSteps);
             return updatedSteps;
         }
     }
@@ -328,9 +489,13 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
             long cumulative = Math.max(0L, Math.round(event.values[0]));
             int updatedSteps = recordHardwareCounter(getContext(), cumulative);
             emitStepsUpdate(updatedSteps);
-        } else if (event.sensor.getType() == Sensor.TYPE_STEP_DETECTOR && stepCounterSensor == null) {
-            int updatedSteps = recordFallbackDetectorStep(getContext(), Math.max(1, event.values.length));
-            emitStepsUpdate(updatedSteps);
+        } else if (event.sensor.getType() == Sensor.TYPE_STEP_DETECTOR) {
+            if (stepCounterSensor != null && sensorManager != null) {
+                flushSensors();
+            } else {
+                int updatedSteps = recordFallbackDetectorStep(getContext(), Math.max(1, event.values.length));
+                emitStepsUpdate(updatedSteps);
+            }
         }
     }
 
@@ -355,6 +520,7 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
         if (granted && available) {
             registerStepListeners();
             flushSensors();
+            ensureStepServiceRunning(getContext());
         }
         JSObject res = new JSObject();
         res.put("sensorAvailable", available);
@@ -370,6 +536,7 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
         if (hasActivityPermission(getContext())) {
             registerStepListeners();
             flushSensors();
+            ensureStepServiceRunning(getContext());
             JSObject res = new JSObject();
             res.put("sensorAvailable", stepCounterSensor != null || stepDetectorSensor != null);
             res.put("permissionGranted", true);
@@ -388,6 +555,7 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
         if (granted) {
             registerStepListeners();
             flushSensors();
+            ensureStepServiceRunning(getContext());
         }
         JSObject res = new JSObject();
         res.put("sensorAvailable", stepCounterSensor != null || stepDetectorSensor != null);
@@ -395,5 +563,45 @@ public class SanctuaryStepsPlugin extends Plugin implements SensorEventListener 
         res.put("todaySteps", readTodaySteps(getContext()));
         res.put("date", todayKey());
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void drainPendingMilestones(PluginCall call) {
+        synchronized (STEPS_LOCK) {
+            SharedPreferences prefs = getContext().getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String raw = prefs.getString(KEY_PENDING_MILESTONES, "[]");
+            prefs.edit().putString(KEY_PENDING_MILESTONES, "[]").apply();
+            JSArray milestonesArr = new JSArray();
+            try {
+                JSONArray stored = new JSONArray(raw);
+                for (int i = 0; i < stored.length(); i++) {
+                    JSONObject obj = stored.optJSONObject(i);
+                    if (obj != null) {
+                        milestonesArr.put(JSObject.fromJSONObject(obj));
+                    }
+                }
+            } catch (JSONException ignored) {}
+            JSObject res = new JSObject();
+            res.put("milestones", milestonesArr);
+            call.resolve(res);
+        }
+    }
+
+    @PluginMethod
+    public void syncHandledMilestones(PluginCall call) {
+        String date = call.getString("date", todayKey());
+        JSArray arr = call.getArray("milestones");
+        synchronized (STEPS_LOCK) {
+            SharedPreferences prefs = getContext().getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            Set<Integer> set = readNotifiedMilestones(prefs, date);
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    int m = arr.optInt(i, -1);
+                    if (m > 0) set.add(m);
+                }
+            }
+            saveNotifiedMilestones(prefs, date, set);
+        }
+        call.resolve();
     }
 }
