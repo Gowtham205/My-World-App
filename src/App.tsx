@@ -94,8 +94,11 @@ import { formatTime12h, getDaysUntilBirthday, getTodayStr } from './lib/dateUtil
 import {
   doesAlarmMatchDate,
   doesTaskMatchDate,
+  getNextActiveTaskDate,
   getNextMatchingDateFromToday,
+  isTaskDoneOrSkippedOnDate,
   resolveEffectiveAlarmSchedule,
+  toggleTaskCompletionForDate,
 } from './lib/taskRecurrence';
 import {
   attachNotificationListeners,
@@ -292,6 +295,7 @@ function getNextAlarmStateAfterFire(
       customRecurrenceUnit: 'monthly',
       customRecurrenceMonthDays: effective.repeatMonthDays,
       afterDateStr: getTodayStr(),
+      excludeTask: effective.linkedTask,
     });
     if (nextDate) {
       return { enabled: true, date: nextDate };
@@ -2243,6 +2247,15 @@ export function App() {
         if (!alarm.enabled) continue;
         if (alarm.lastTriggeredMinute === minuteKey) continue;
 
+        const effective = resolveEffectiveAlarmSchedule(alarm, tasks);
+        if (
+          effective.linkedTask &&
+          (effective.linkedTask.completed ||
+            isTaskDoneOrSkippedOnDate(effective.linkedTask, today))
+        ) {
+          continue;
+        }
+
         const isSnoozeDue =
           alarm.snoozedUntilDate === today && alarm.snoozedUntilTime === currentHHMM;
         const isRegularDue =
@@ -2290,7 +2303,7 @@ export function App() {
 
       // 1b. Check Smart Task Reminders (linked fallback if alarm missing, plus unlinked reminders)
       for (const task of tasks) {
-        if (task.completed) continue;
+        if (task.completed || isTaskDoneOrSkippedOnDate(task, today)) continue;
         if (!task.dueTime || task.dueTime !== currentHHMM || !doesTaskMatchDate(task, today)) {
           continue;
         }
@@ -2671,6 +2684,75 @@ export function App() {
       setRingingAlarm((curr) => (curr?.id === target.linkedAlarmId ? null : curr));
       void removeNotificationBySlotSeed(`alarm:${target.linkedAlarmId}`);
     }
+  };
+
+  const toggleTaskCompletionWithLinkedAlarmSync = async (
+    task: TaskReminderItem,
+    dateStr: string,
+    options?: { scope?: 'date' | 'month'; forceDone?: boolean }
+  ): Promise<TaskReminderItem> => {
+    const updatedTask = toggleTaskCompletionForDate(task, dateStr, options);
+    await saveTask(updatedTask);
+
+    const today = getTodayStr();
+    const isDoneToday = isTaskDoneOrSkippedOnDate(updatedTask, today);
+    if (isDoneToday) {
+      setActiveReminderNotice((curr) => (curr?.id === updatedTask.id ? null : curr));
+      void removeNotificationBySlotSeed(`task:${updatedTask.id}`);
+    }
+
+    if (updatedTask.linkedAlarmId) {
+      const linkedAlarm = alarmsRef.current.find((a) => a.id === updatedTask.linkedAlarmId);
+      if (linkedAlarm) {
+        const isCoveredOnDate = isTaskDoneOrSkippedOnDate(updatedTask, dateStr);
+        if (isDoneToday) {
+          if (ringingAlarmRef.current?.id === linkedAlarm.id) {
+            handleDismissAlarm();
+          }
+          void removeNotificationBySlotSeed(`alarm:${linkedAlarm.id}`);
+        }
+
+        const clearSnoozeForDate =
+          Boolean(linkedAlarm.snoozedUntilDate) &&
+          isTaskDoneOrSkippedOnDate(updatedTask, linkedAlarm.snoozedUntilDate!);
+
+        const isMonthly = Boolean(
+          linkedAlarm.repeatMonthDays && linkedAlarm.repeatMonthDays.length > 0
+        );
+        let nextAlarmDate = linkedAlarm.date;
+        if (isMonthly) {
+          if (isCoveredOnDate) {
+            const nextActive = getNextActiveTaskDate(
+              updatedTask,
+              dateStr >= today ? dateStr : today
+            );
+            if (nextActive) nextAlarmDate = nextActive;
+          } else {
+            const resumedDate = getNextMatchingDateFromToday({
+              startDate: updatedTask.dueDate || today,
+              recurrence: 'Custom',
+              customRecurrenceUnit: 'monthly',
+              customRecurrenceMonthDays: linkedAlarm.repeatMonthDays,
+              excludeTask: updatedTask,
+            });
+            if (resumedDate) nextAlarmDate = resumedDate;
+          }
+        }
+
+        if (clearSnoozeForDate || isMonthly) {
+          await saveAlarm({
+            ...linkedAlarm,
+            enabled: isMonthly && !updatedTask.completed ? true : linkedAlarm.enabled,
+            date: nextAlarmDate,
+            snoozedUntilDate: clearSnoozeForDate ? undefined : linkedAlarm.snoozedUntilDate,
+            snoozedUntilTime: clearSnoozeForDate ? undefined : linkedAlarm.snoozedUntilTime,
+            autoSnoozeCount: clearSnoozeForDate ? 0 : linkedAlarm.autoSnoozeCount,
+          });
+        }
+      }
+    }
+
+    return updatedTask;
   };
 
   const saveBirthday = async (entry: BirthdayEntry) => {
@@ -3568,15 +3650,8 @@ export function App() {
               todaySteps={dailyStepsByDate[getTodayStr()] || 0}
               onNavigate={navigateTo}
               onShuffleQuote={handleShuffleHomeQuote}
-              onToggleTask={async (id) => {
-                const target = tasks.find((t) => t.id === id);
-                if (target) {
-                  await saveTask({
-                    ...target,
-                    completed: !target.completed,
-                    completedAt: !target.completed ? new Date().toISOString() : undefined,
-                  });
-                }
+              onToggleTask={async (task, dateStr, options) => {
+                await toggleTaskCompletionWithLinkedAlarmSync(task, dateStr, options);
               }}
               onOpenBreathing={handleOpenBreathing}
             />
@@ -3631,6 +3706,7 @@ export function App() {
               customAudioTones={customAudioTones}
               defaultNotificationSoundId={defaultNotificationSoundId}
               onSaveTask={saveTask}
+              onToggleTaskForDate={toggleTaskCompletionWithLinkedAlarmSync}
               onDeleteTask={deleteTask}
               onCreateLinkedAlarm={saveAlarm}
               onDeleteLinkedAlarm={deleteAlarm}
@@ -3673,6 +3749,7 @@ export function App() {
               onSaveEvent={saveCalendarEvent}
               onDeleteEvent={deleteCalendarEvent}
               onSaveTask={saveTask}
+              onToggleTaskForDate={toggleTaskCompletionWithLinkedAlarmSync}
               onDeleteTask={deleteTask}
               onCreateLinkedAlarm={saveAlarm}
               onDeleteLinkedAlarm={deleteAlarm}

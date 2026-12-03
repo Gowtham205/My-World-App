@@ -30,8 +30,14 @@ import {
 import {
   deriveAlarmScheduleFromTask,
   formatTaskRecurrenceLabel,
+  getNextActiveTaskDate,
+  isMultiDayMonthlyTask,
+  isTaskCompletedOnDate,
+  isTaskDoneOrSkippedOnDate,
+  isTaskMonthSkipped,
 } from '../lib/taskRecurrence';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { RecurringCompletionPromptModal } from '../components/RecurringCompletionPromptModal';
 
 interface TasksViewProps {
   tasks: TaskReminderItem[];
@@ -39,6 +45,11 @@ interface TasksViewProps {
   customAudioTones: CustomAudioTone[];
   defaultNotificationSoundId: string;
   onSaveTask: (task: TaskReminderItem) => Promise<void>;
+  onToggleTaskForDate: (
+    task: TaskReminderItem,
+    dateStr: string,
+    options?: { scope?: 'date' | 'month'; forceDone?: boolean }
+  ) => Promise<TaskReminderItem>;
   onDeleteTask: (id: string) => Promise<void>;
   onCreateLinkedAlarm: (alarm: AlarmItem) => Promise<void>;
   onDeleteLinkedAlarm?: (alarmId: string) => Promise<void>;
@@ -51,6 +62,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
   customAudioTones,
   defaultNotificationSoundId,
   onSaveTask,
+  onToggleTaskForDate,
   onDeleteTask,
   onCreateLinkedAlarm,
   onDeleteLinkedAlarm,
@@ -64,9 +76,12 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const [createError, setCreateError] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskReminderItem | null>(null);
+  const [monthlyPromptTask, setMonthlyPromptTask] = useState<TaskReminderItem | null>(null);
   const [completionFeedback, setCompletionFeedback] = useState<{
     task: TaskReminderItem;
     markedCompleted: boolean;
+    scope: 'date' | 'month';
+    wasMonthSkipped?: boolean;
   } | null>(null);
 
   const inlineEditFormRef = useRef<HTMLFormElement | null>(null);
@@ -78,9 +93,13 @@ export const TasksView: React.FC<TasksViewProps> = ({
     makeEmptyTaskDraft(defaultNotificationSoundId)
   );
 
+  const todayStr = getTodayStr();
+
   const statusCounts = useMemo(() => {
     const active = tasks.filter((t) => !t.completed).length;
-    const completed = tasks.filter((t) => t.completed).length;
+    const completed = tasks.filter(
+      (t) => t.completed || (t.completedDates?.length || 0) > 0
+    ).length;
     return { active, completed, all: tasks.length };
   }, [tasks]);
 
@@ -88,19 +107,30 @@ export const TasksView: React.FC<TasksViewProps> = ({
     return [...tasks]
       .filter((t) => {
         if (filterStatus === 'active' && t.completed) return false;
-        if (filterStatus === 'completed' && !t.completed) return false;
+        if (
+          filterStatus === 'completed' &&
+          !t.completed &&
+          !(t.completedDates && t.completedDates.length > 0)
+        ) {
+          return false;
+        }
         if (categoryFilter !== 'All' && t.category !== categoryFilter) return false;
         return true;
       })
       .sort((a, b) => {
         if (a.completed !== b.completed) return a.completed ? 1 : -1;
+        const aDoneToday = isTaskDoneOrSkippedOnDate(a, todayStr);
+        const bDoneToday = isTaskDoneOrSkippedOnDate(b, todayStr);
+        if (filterStatus === 'active' && aDoneToday !== bDoneToday) {
+          return aDoneToday ? 1 : -1;
+        }
         const pOrder = { High: 0, Medium: 1, Low: 2 };
         if (pOrder[a.priority] !== pOrder[b.priority]) {
           return pOrder[a.priority] - pOrder[b.priority];
         }
         return (a.dueDate + a.dueTime).localeCompare(b.dueDate + b.dueTime);
       });
-  }, [tasks, filterStatus, categoryFilter]);
+  }, [tasks, filterStatus, categoryFilter, todayStr]);
 
   const toggleCreateForm = () => {
     stopSoundPreview();
@@ -127,14 +157,37 @@ export const TasksView: React.FC<TasksViewProps> = ({
     setEditingTaskId(null);
   };
 
-  const handleToggleCompleted = async (task: TaskReminderItem) => {
-    const nextCompleted = !task.completed;
-    await onSaveTask({
-      ...task,
-      completed: nextCompleted,
-      completedAt: nextCompleted ? new Date().toISOString() : undefined,
+  const applyTaskCompletion = async (
+    task: TaskReminderItem,
+    scope: 'date' | 'month',
+    forceDone: boolean,
+    wasMonthSkipped?: boolean
+  ) => {
+    const updatedTask = await onToggleTaskForDate(task, todayStr, {
+      scope,
+      forceDone,
     });
-    setCompletionFeedback({ task, markedCompleted: nextCompleted });
+    setCompletionFeedback({
+      task: updatedTask,
+      markedCompleted: forceDone,
+      scope,
+      wasMonthSkipped,
+    });
+  };
+
+  const handleToggleCompleted = async (task: TaskReminderItem) => {
+    const currentlyDone = isTaskDoneOrSkippedOnDate(task, todayStr);
+    if (!currentlyDone && isMultiDayMonthlyTask(task)) {
+      setMonthlyPromptTask(task);
+      return;
+    }
+    const wasMonthSkipped = isTaskMonthSkipped(task, todayStr);
+    await applyTaskCompletion(
+      task,
+      wasMonthSkipped ? 'month' : 'date',
+      !currentlyDone,
+      wasMonthSkipped
+    );
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -341,32 +394,38 @@ export const TasksView: React.FC<TasksViewProps> = ({
         >
           <span>
             {completionFeedback.markedCompleted
-              ? `Completed "${completionFeedback.task.title}" — moved to the Completed tab (not deleted).`
-              : `Reopened "${completionFeedback.task.title}" — moved back to Active.`}
+              ? completionFeedback.task.recurrence === 'Once'
+                ? `Completed "${completionFeedback.task.title}" — moved to the Completed tab (not deleted).`
+                : completionFeedback.scope === 'month'
+                  ? `Marked "${completionFeedback.task.title}" done for this month — remaining dates skipped; resumes automatically next month.`
+                  : `Marked "${completionFeedback.task.title}" done for today — future scheduled days remain active.`
+              : completionFeedback.task.recurrence === 'Once'
+                ? `Reopened "${completionFeedback.task.title}" — moved back to Active.`
+                : `Reopened "${completionFeedback.task.title}" for today — scheduled reminders resumed.`}
           </span>
           <div className="flex items-center gap-2 shrink-0">
-            {completionFeedback.markedCompleted && filterStatus === 'active' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFilterStatus('completed');
-                  setCompletionFeedback(null);
-                }}
-                className="min-h-[32px] px-3 rounded-xl bg-white/85 dark:bg-[#1D2B24] border border-[#9EC5AB]/40 font-semibold text-[#1F5636] dark:text-[#A9DFBE]"
-              >
-                View Completed
-              </button>
-            )}
+            {completionFeedback.markedCompleted &&
+              completionFeedback.task.recurrence === 'Once' &&
+              filterStatus === 'active' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterStatus('completed');
+                    setCompletionFeedback(null);
+                  }}
+                  className="min-h-[32px] px-3 rounded-xl bg-white/85 dark:bg-[#1D2B24] border border-[#9EC5AB]/40 font-semibold text-[#1F5636] dark:text-[#A9DFBE]"
+                >
+                  View Completed
+                </button>
+              )}
             <button
               type="button"
               onClick={() => {
-                const target = completionFeedback.task;
-                const undoToCompleted = !completionFeedback.markedCompleted;
+                const snap = completionFeedback;
                 setCompletionFeedback(null);
-                void onSaveTask({
-                  ...target,
-                  completed: undoToCompleted,
-                  completedAt: undoToCompleted ? new Date().toISOString() : undefined,
+                void onToggleTaskForDate(snap.task, todayStr, {
+                  scope: snap.wasMonthSkipped ? 'month' : snap.scope,
+                  forceDone: !snap.markedCompleted,
                 });
               }}
               className="min-h-[32px] px-3 rounded-xl bg-[#9EC5AB] text-[#0F1115] font-semibold"
@@ -431,6 +490,15 @@ export const TasksView: React.FC<TasksViewProps> = ({
             }
 
             const recurrenceLabel = formatTaskRecurrenceLabel(task);
+            const isRecurring = task.recurrence !== 'Once';
+            const doneToday = isTaskCompletedOnDate(task, todayStr);
+            const skippedThisMonth = isTaskMonthSkipped(task, todayStr);
+            const isCheckedForToday = task.completed || doneToday || skippedThisMonth;
+            const nextActiveDate =
+              isRecurring && isCheckedForToday && !task.completed
+                ? getNextActiveTaskDate(task, todayStr)
+                : null;
+            const completedDaysCount = task.completedDates?.length || 0;
 
             return (
               <div
@@ -441,11 +509,21 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleToggleCompleted(task)}
-                    title={task.completed ? 'Mark as active' : 'Mark as completed'}
-                    aria-label={task.completed ? `Mark ${task.title} active` : `Mark ${task.title} completed`}
+                    title={
+                      isCheckedForToday
+                        ? isRecurring
+                          ? 'Reopen for today'
+                          : 'Mark as active'
+                        : 'Mark as completed'
+                    }
+                    aria-label={
+                      isCheckedForToday
+                        ? `Reopen ${task.title}`
+                        : `Mark ${task.title} completed`
+                    }
                     className="group min-w-[44px] min-h-[44px] -ml-2 -mt-1.5 flex items-center justify-center shrink-0"
                   >
-                    {task.completed ? (
+                    {isCheckedForToday ? (
                       <CheckCircle2 className="w-6 h-6 text-[#2E6B48] dark:text-[#9EC5AB]" />
                     ) : (
                       <span className="w-5 h-5 rounded-md border-2 border-[#8E7EC4] dark:border-[#BEB4DC]/70 group-hover:border-[#2E6B48] dark:group-hover:border-[#9EC5AB] group-hover:bg-[#9EC5AB]/15 flex items-center justify-center transition-colors">
@@ -457,7 +535,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   <div className="min-w-0 flex-1">
                     <p
                       className={`text-sm font-medium ${
-                        task.completed
+                        isCheckedForToday
                           ? 'line-through text-[#5B6472] dark:text-[#98A2B3]'
                           : 'text-[#111827] dark:text-[#F1F3F6]'
                       }`}
@@ -467,6 +545,28 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     {task.notes && (
                       <p className="text-xs text-[#5B6472] dark:text-[#98A2B3] mt-1 leading-relaxed">
                         {task.notes}
+                      </p>
+                    )}
+                    {isRecurring && isCheckedForToday && !task.completed && (
+                      <p className="text-xs font-medium text-[#2E6B48] dark:text-[#9EC5AB] mt-1.5">
+                        {skippedThisMonth
+                          ? `Done for this month${
+                              nextActiveDate
+                                ? ` · Resumes ${formatShortDate(nextActiveDate)}`
+                                : ''
+                            }`
+                          : `Done today${
+                              nextActiveDate
+                                ? ` · Next: ${formatShortDate(nextActiveDate)}`
+                                : ''
+                            }`}
+                      </p>
+                    )}
+                    {isRecurring && filterStatus === 'completed' && completedDaysCount > 0 && (
+                      <p className="text-xs font-medium text-[#5B4D8A] dark:text-[#BEB4DC] mt-1.5">
+                        Completed {completedDaysCount}{' '}
+                        {completedDaysCount === 1 ? 'day' : 'days'} · Last:{' '}
+                        {formatShortDate(task.completedDates![completedDaysCount - 1])}
                       </p>
                     )}
                     <p className="text-xs text-[#5B6472] dark:text-[#98A2B3] mt-2 flex flex-wrap items-center gap-1.5">
@@ -554,6 +654,18 @@ export const TasksView: React.FC<TasksViewProps> = ({
           })}
         </div>
       )}
+
+      <RecurringCompletionPromptModal
+        task={monthlyPromptTask}
+        dateStr={todayStr}
+        onChooseScope={(scope) => {
+          const target = monthlyPromptTask;
+          setMonthlyPromptTask(null);
+          if (!target) return;
+          void applyTaskCompletion(target, scope, true, false);
+        }}
+        onCancel={() => setMonthlyPromptTask(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(pendingDeleteTask)}

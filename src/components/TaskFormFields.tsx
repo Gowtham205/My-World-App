@@ -187,6 +187,12 @@ export async function persistTaskDraft(params: {
         })
       : undefined;
 
+  const monthlyRuleChanged =
+    !existingTask ||
+    existingTask.recurrence !== draft.recurrence ||
+    existingTask.customRecurrenceUnit !== customUnit ||
+    (existingTask.customRecurrenceMonthDays || []).join(',') !== (customMonthDays || []).join(',');
+
   const scheduleChanged =
     !existingTask ||
     existingTask.dueDate !== cleanDate ||
@@ -254,6 +260,8 @@ export async function persistTaskDraft(params: {
       customRecurrenceMonthDays: customMonthDays,
       completed: existingTask ? existingTask.completed : false,
       completedAt: existingTask?.completedAt,
+      completedDates: existingTask?.completedDates,
+      skippedMonthKeys: monthlyRuleChanged ? undefined : existingTask?.skippedMonthKeys,
       linkedAlarmId: alarmId,
       soundId: resolvedSoundId,
       soundName: resolvedSoundName,
@@ -286,6 +294,8 @@ export async function persistTaskDraft(params: {
     customRecurrenceMonthDays: customMonthDays,
     completed: existingTask ? existingTask.completed : false,
     completedAt: existingTask?.completedAt,
+    completedDates: existingTask?.completedDates,
+    skippedMonthKeys: monthlyRuleChanged ? undefined : existingTask?.skippedMonthKeys,
     linkedAlarmId: undefined,
     soundId: resolvedSoundId,
     soundName: resolvedSoundName,

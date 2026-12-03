@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ArrowRight,
   Cake,
@@ -30,7 +30,11 @@ import {
   getGreetingByHour,
   getTodayStr,
 } from '../lib/dateUtils';
-import { doesTaskMatchDate } from '../lib/taskRecurrence';
+import {
+  doesTaskMatchDate,
+  isMultiDayMonthlyTask,
+  isTaskDoneOrSkippedOnDate,
+} from '../lib/taskRecurrence';
 import {
   assessBmi,
   calculateAgeFromDob,
@@ -38,6 +42,7 @@ import {
   calculateStepsBurn,
   getNextStepMilestone,
 } from '../lib/healthMonitor';
+import { RecurringCompletionPromptModal } from '../components/RecurringCompletionPromptModal';
 
 interface HomeViewProps {
   userName?: string;
@@ -51,7 +56,11 @@ interface HomeViewProps {
   todaySteps: number;
   onNavigate: (route: AppRoute) => void;
   onShuffleQuote: () => void;
-  onToggleTask: (id: string) => void;
+  onToggleTask: (
+    task: TaskReminderItem,
+    dateStr: string,
+    options?: { scope?: 'date' | 'month'; forceDone?: boolean }
+  ) => Promise<void>;
   onOpenBreathing: (session: EventCalmSession) => void;
 }
 
@@ -70,6 +79,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onToggleTask,
   onOpenBreathing,
 }) => {
+  const [monthlyPromptTask, setMonthlyPromptTask] = useState<TaskReminderItem | null>(null);
+  const [recentCompletedHome, setRecentCompletedHome] = useState<{
+    task: TaskReminderItem;
+    scope: 'date' | 'month';
+  } | null>(null);
+
   const { greeting, subMessage } = getGreetingByHour();
   const formattedDate = formatFullDate();
 
@@ -78,7 +93,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const todayStr = getTodayStr();
   const pendingTasks = tasks
-    .filter((t) => !t.completed && doesTaskMatchDate(t, todayStr))
+    .filter(
+      (t) =>
+        !t.completed &&
+        !isTaskDoneOrSkippedOnDate(t, todayStr) &&
+        doesTaskMatchDate(t, todayStr)
+    )
     .sort((a, b) => {
       const order = { High: 0, Medium: 1, Low: 2 };
       if (order[a.priority] !== order[b.priority]) {
@@ -86,6 +106,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
       }
       return (a.dueTime || '99:99').localeCompare(b.dueTime || '99:99');
     });
+
+  const handleHomeTaskClick = async (task: TaskReminderItem) => {
+    if (isMultiDayMonthlyTask(task)) {
+      setMonthlyPromptTask(task);
+      return;
+    }
+    await onToggleTask(task, todayStr, { scope: 'date', forceDone: true });
+    setRecentCompletedHome({ task, scope: 'date' });
+  };
 
   // Only show Birthdays card when at least one birthday is strictly < 30 days away
   const upcomingBirthdays = [...birthdays]
@@ -318,6 +347,32 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </button>
             </div>
 
+            {recentCompletedHome && (
+              <div
+                role="status"
+                className="mb-3 rounded-2xl bg-white/85 dark:bg-[#141E1B] border border-[#9EC5AB]/45 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-[#1F5636] dark:text-[#A9DFBE]"
+              >
+                <span className="min-w-0 truncate">
+                  {recentCompletedHome.scope === 'month'
+                    ? `Marked "${recentCompletedHome.task.title}" done for this month.`
+                    : recentCompletedHome.task.recurrence !== 'Once'
+                      ? `Marked "${recentCompletedHome.task.title}" done for today.`
+                      : `Completed "${recentCompletedHome.task.title}".`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const snap = recentCompletedHome;
+                    setRecentCompletedHome(null);
+                    void onToggleTask(snap.task, todayStr, { forceDone: false });
+                  }}
+                  className="min-h-[30px] px-2.5 rounded-lg bg-[#9EC5AB] text-[#0F1115] font-semibold shrink-0"
+                >
+                  Undo
+                </button>
+              </div>
+            )}
+
             {pendingTasks.length === 0 ? (
               <div className="py-6 text-center">
                 <p className="text-sm text-[#5B6472] dark:text-[#98A2B3]">
@@ -333,7 +388,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => onToggleTask(task.id)}
+                      onClick={() => void handleHomeTaskClick(task)}
                       aria-label={`Mark ${task.title} complete`}
                       className="min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center text-[#2E6B48] dark:text-[#9EC5AB] hover:opacity-80 transition-opacity shrink-0"
                     >
@@ -354,6 +409,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             )}
           </section>
+          <RecurringCompletionPromptModal
+            task={monthlyPromptTask}
+            dateStr={todayStr}
+            onChooseScope={(scope) => {
+              const target = monthlyPromptTask;
+              setMonthlyPromptTask(null);
+              if (!target) return;
+              void onToggleTask(target, todayStr, { scope, forceDone: true });
+              setRecentCompletedHome({ task: target, scope });
+            }}
+            onCancel={() => setMonthlyPromptTask(null)}
+          />
         </div>
 
         {/* Right Column: Personal Health Monitor + Conditional Birthdays (< 30d) & Event Calm */}

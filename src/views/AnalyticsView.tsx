@@ -31,6 +31,7 @@ import type {
   TaskReminderItem,
 } from '../types/sanctuary';
 import { assessBmi, calculateStepsBurn } from '../lib/healthMonitor';
+import { isTaskDoneOrSkippedOnDate } from '../lib/taskRecurrence';
 
 interface AnalyticsViewProps {
   tasks: TaskReminderItem[];
@@ -140,6 +141,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       });
 
       const tasksCompleted = tasks.filter((t) => {
+        if (Array.isArray(t.completedDates) && t.completedDates.length > 0) {
+          return t.completedDates.includes(key);
+        }
         if (!t.completed) return false;
         const doneDate = (t.completedAt || t.dueDate || t.createdAt).slice(0, 10);
         return doneDate === key;
@@ -180,9 +184,21 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     const notesInRange = dailySeries.reduce((sum, d) => sum + d.notesWritten, 0);
     const calmInRange = dailySeries.reduce((sum, d) => sum + d.calmMinutes, 0);
 
-    const totalTasksDone = tasks.filter((t) => t.completed).length;
+    const totalTasksDone = tasks.reduce((sum, t) => {
+      if (t.recurrence === 'Once') return sum + (t.completed ? 1 : 0);
+      if (Array.isArray(t.completedDates) && t.completedDates.length > 0) {
+        return sum + t.completedDates.length;
+      }
+      return sum + (t.completed ? 1 : 0);
+    }, 0);
+    const tasksCompletedOrDoneToday = tasks.filter(
+      (t) =>
+        t.completed ||
+        isTaskDoneOrSkippedOnDate(t, todayKey) ||
+        (t.completedDates?.length || 0) > 0
+    ).length;
     const completionRate =
-      tasks.length > 0 ? Math.round((totalTasksDone / tasks.length) * 100) : 0;
+      tasks.length > 0 ? Math.min(100, Math.round((tasksCompletedOrDoneToday / tasks.length) * 100)) : 0;
 
     const checklistDone = notes.reduce(
       (sum, n) => sum + n.checklist.filter((c) => c.done).length,
@@ -204,18 +220,28 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       bestCalmDay,
       bestFocusDay,
     };
-  }, [dailySeries, tasks, notes]);
+  }, [dailySeries, tasks, notes, todayKey]);
 
   const categoryBreakdown = useMemo(() => {
     return CATEGORIES.map((cat) => {
       const inCat = tasks.filter((t) => t.category === cat);
+      const completedCount = inCat.reduce((sum, t) => {
+        if (t.recurrence === 'Once') return sum + (t.completed ? 1 : 0);
+        if (Array.isArray(t.completedDates) && t.completedDates.length > 0) {
+          return sum + t.completedDates.length;
+        }
+        return sum + (t.completed ? 1 : 0);
+      }, 0);
+      const openCount = inCat.filter(
+        (t) => !t.completed && !isTaskDoneOrSkippedOnDate(t, todayKey)
+      ).length;
       return {
         category: cat,
-        Completed: inCat.filter((t) => t.completed).length,
-        Open: inCat.filter((t) => !t.completed).length,
+        Completed: completedCount,
+        Open: openCount,
       };
     });
-  }, [tasks]);
+  }, [tasks, todayKey]);
 
   return (
     <div className="space-y-6">

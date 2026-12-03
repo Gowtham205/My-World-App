@@ -18,10 +18,13 @@ import type {
   TaskReminderItem,
 } from '../types/sanctuary';
 import { createId } from '../lib/storage';
-import { formatTime12h, getTodayStr } from '../lib/dateUtils';
+import { formatShortDate, formatTime12h, getTodayStr } from '../lib/dateUtils';
 import {
   formatAlarmScheduleLabel,
+  getNextActiveTaskDate,
   getNextMatchingDateFromToday,
+  isTaskCompletedOnDate,
+  isTaskMonthSkipped,
   resolveEffectiveAlarmSchedule,
 } from '../lib/taskRecurrence';
 import { Capacitor } from '@capacitor/core';
@@ -623,6 +626,20 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
               return <React.Fragment key={alarm.id}>{renderAlarmForm(true)}</React.Fragment>;
             }
             const currentSoundId = alarm.soundId || BUILTIN_TONES[0].id;
+            const todayStr = getTodayStr();
+            const linkedTask = alarm.linkedReminderId
+              ? tasks.find((t) => t.id === alarm.linkedReminderId)
+              : undefined;
+            const linkedDoneToday = linkedTask
+              ? isTaskCompletedOnDate(linkedTask, todayStr)
+              : false;
+            const linkedMonthSkipped = linkedTask
+              ? isTaskMonthSkipped(linkedTask, todayStr)
+              : false;
+            const nextLinkedDate =
+              linkedTask && (linkedDoneToday || linkedMonthSkipped) && !linkedTask.completed
+                ? getNextActiveTaskDate(linkedTask, todayStr)
+                : null;
             return (
               <article
                 key={alarm.id}
@@ -645,6 +662,21 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                     <h2 className="text-sm font-medium text-[#334155] dark:text-[#D0D5DD] mt-1 truncate">
                       {alarm.label}
                     </h2>
+                    {linkedTask && (linkedTask.completed || linkedDoneToday || linkedMonthSkipped) && (
+                      <p className="text-xs text-[#2E6B48] dark:text-[#9EC5AB] mt-1 font-medium">
+                        {linkedTask.completed
+                          ? 'Linked task completed'
+                          : linkedMonthSkipped
+                            ? `Done for this month${
+                                nextLinkedDate
+                                  ? ` · Resumes ${formatShortDate(nextLinkedDate)}`
+                                  : ''
+                              }`
+                            : `Done today${
+                                nextLinkedDate ? ` · Next: ${formatShortDate(nextLinkedDate)}` : ''
+                              }`}
+                      </p>
+                    )}
                     {alarm.snoozedUntilTime && (
                       <p className="text-xs text-[#5B4D8A] dark:text-[#BEB4DC] mt-1 font-medium">
                         Snoozed · next ring at {formatTime12h(alarm.snoozedUntilTime)}

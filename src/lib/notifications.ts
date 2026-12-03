@@ -11,11 +11,14 @@ import type {
   TaskReminderItem,
 } from '../types/sanctuary';
 import { createId, getDismissedNotificationKeys } from './storage';
-import { getDaysUntilBirthday } from './dateUtils';
+import { getDaysUntilBirthday, getTodayStr } from './dateUtils';
 import {
   doesAlarmMatchDate,
+  doesTaskMatchDate,
   getNextTaskOccurrenceDateTime,
+  isTaskDoneOrSkippedOnDate,
   resolveEffectiveAlarmSchedule,
+  toDateStr,
 } from './taskRecurrence';
 import {
   stopNativeRingtone,
@@ -378,7 +381,8 @@ function getNextDateForTime(hhmm: string, minLeadMs = 2000): Date | null {
 function getNextDateForRepeatingAlarm(
   hhmm: string,
   repeatDays: number[],
-  minLeadMs = 2000
+  minLeadMs = 2000,
+  excludeTask?: TaskReminderItem
 ): Date | null {
   const [hStr, mStr] = hhmm.split(':');
   const hour = Number(hStr);
@@ -391,8 +395,12 @@ function getNextDateForRepeatingAlarm(
     candidate.setDate(candidate.getDate() + 1);
   }
 
-  for (let offset = 0; offset < 8; offset++) {
-    if (repeatDays.includes(candidate.getDay())) {
+  for (let offset = 0; offset < 60; offset++) {
+    const candidateStr = toDateStr(candidate);
+    if (
+      repeatDays.includes(candidate.getDay()) &&
+      !(excludeTask && isTaskDoneOrSkippedOnDate(excludeTask, candidateStr))
+    ) {
       return candidate;
     }
     candidate.setDate(candidate.getDate() + 1);
@@ -413,7 +421,8 @@ function getNextDateForMonthlyAlarm(
   hhmm: string,
   repeatMonthDays: number[],
   startDateStr?: string,
-  minLeadMs = 2000
+  minLeadMs = 2000,
+  excludeTask?: TaskReminderItem
 ): Date | null {
   const [hStr, mStr] = hhmm.split(':');
   const hour = Number(hStr);
@@ -427,13 +436,11 @@ function getNextDateForMonthlyAlarm(
   }
 
   for (let offset = 0; offset < 370; offset++) {
-    const y = candidate.getFullYear();
-    const m = String(candidate.getMonth() + 1).padStart(2, '0');
-    const d = String(candidate.getDate()).padStart(2, '0');
-    const candidateStr = `${y}-${m}-${d}`;
+    const candidateStr = toDateStr(candidate);
     if (
       (!startDateStr || candidateStr >= startDateStr) &&
-      repeatMonthDays.includes(candidate.getDate())
+      repeatMonthDays.includes(candidate.getDate()) &&
+      !(excludeTask && isTaskDoneOrSkippedOnDate(excludeTask, candidateStr))
     ) {
       return candidate;
     }
@@ -458,23 +465,31 @@ function buildScheduleFingerprint(params: {
   customAudioTones?: CustomAudioTone[];
   defaultNotificationSoundId?: string;
 }): string {
-  const compactAlarms = params.alarms.map((a) => ({
-    id: a.id,
-    label: a.linkedReminderTitle || a.label,
-    notes: a.linkedReminderNotes || '',
-    date: a.date || '',
-    time: a.time,
-    enabled: a.enabled,
-    repeatDays: a.repeatDays,
-    repeatMonthDays: a.repeatMonthDays || [],
-    recurrence: a.recurrence || '',
-    snoozeMinutes: a.snoozeMinutes || 5,
-    autoSnoozeCount: a.autoSnoozeCount || 0,
-    soundId: a.soundId || '',
-    soundName: a.soundName || '',
-    snoozedUntilDate: a.snoozedUntilDate || '',
-    snoozedUntilTime: a.snoozedUntilTime || '',
-  }));
+  const compactAlarms = params.alarms.map((a) => {
+    const linked = a.linkedReminderId
+      ? params.tasks.find((t) => t.id === a.linkedReminderId)
+      : undefined;
+    return {
+      id: a.id,
+      label: a.linkedReminderTitle || a.label,
+      notes: a.linkedReminderNotes || '',
+      date: a.date || '',
+      time: a.time,
+      enabled: a.enabled,
+      repeatDays: a.repeatDays,
+      repeatMonthDays: a.repeatMonthDays || [],
+      recurrence: a.recurrence || '',
+      snoozeMinutes: a.snoozeMinutes || 5,
+      autoSnoozeCount: a.autoSnoozeCount || 0,
+      soundId: a.soundId || '',
+      soundName: a.soundName || '',
+      snoozedUntilDate: a.snoozedUntilDate || '',
+      snoozedUntilTime: a.snoozedUntilTime || '',
+      linkedCompleted: linked ? Boolean(linked.completed) : false,
+      linkedCompletedDates: linked?.completedDates || [],
+      linkedSkippedMonths: linked?.skippedMonthKeys || [],
+    };
+  });
   const compactTasks = params.tasks
     .filter((t) => !t.completed && !t.linkedAlarmId && t.dueTime)
     .map((t) => ({
@@ -487,6 +502,8 @@ function buildScheduleFingerprint(params: {
       customRecurrenceUnit: t.customRecurrenceUnit || '',
       customRecurrenceDays: t.customRecurrenceDays || [],
       customRecurrenceMonthDays: t.customRecurrenceMonthDays || [],
+      completedDates: t.completedDates || [],
+      skippedMonthKeys: t.skippedMonthKeys || [],
       category: t.category,
       soundId: t.soundId || '',
       soundName: t.soundName || '',
@@ -566,6 +583,9 @@ export function syncScheduledNativeNotifications(params: {
       // 1. Enabled Alarms (both dedicated & linked task alarms)
       for (const alarm of params.alarms) {
         if (!alarm.enabled || !alarm.time) continue;
+        const effective = resolveEffectiveAlarmSchedule(alarm, params.tasks);
+        if (effective.linkedTask?.completed) continue;
+
         const baseTitle = alarm.linkedReminderTitle || alarm.label || 'My World Alarm';
         const snoozeMins = alarm.snoozeMinutes || 5;
         const soundId = alarm.soundId || 'builtin:sanctuary-chime';
@@ -574,8 +594,15 @@ export function syncScheduledNativeNotifications(params: {
         const body = (alarm.linkedReminderNotes || '').trim();
         const slotSeed = `alarm:${alarm.id}`;
 
-        // Active snooze trigger if user tapped Snooze
-        if (alarm.snoozedUntilDate && alarm.snoozedUntilTime) {
+        // Active snooze trigger if user tapped Snooze (skip if that date/month was just marked Done)
+        if (
+          alarm.snoozedUntilDate &&
+          alarm.snoozedUntilTime &&
+          !(
+            effective.linkedTask &&
+            isTaskDoneOrSkippedOnDate(effective.linkedTask, alarm.snoozedUntilDate)
+          )
+        ) {
           const snoozeAt = getDateForDueTask(alarm.snoozedUntilDate, alarm.snoozedUntilTime, 1000);
           if (snoozeAt) {
             schedules.push({
@@ -597,9 +624,13 @@ export function syncScheduledNativeNotifications(params: {
           }
         }
 
-        const effective = resolveEffectiveAlarmSchedule(alarm, params.tasks);
         if (effective.repeatDays.length > 0) {
-          const nextRepeat = getNextDateForRepeatingAlarm(alarm.time, effective.repeatDays, 2000);
+          const nextRepeat = getNextDateForRepeatingAlarm(
+            alarm.time,
+            effective.repeatDays,
+            2000,
+            effective.linkedTask
+          );
           if (nextRepeat) {
             schedules.push({
               id: slotSeed,
@@ -624,7 +655,8 @@ export function syncScheduledNativeNotifications(params: {
             alarm.time,
             effective.repeatMonthDays,
             effective.linkedTask?.dueDate,
-            2000
+            2000,
+            effective.linkedTask
           );
           if (nextMonthly) {
             schedules.push({
@@ -646,11 +678,15 @@ export function syncScheduledNativeNotifications(params: {
             });
           }
         } else {
-          const at = alarm.snoozedUntilDate
-            ? null
-            : effective.date
-              ? getDateForDueTask(effective.date, alarm.time, 2000)
-              : getNextDateForTime(alarm.time, 2000);
+          const fallbackDate = effective.date || getTodayStr();
+          const skipOnce =
+            Boolean(effective.linkedTask && isTaskDoneOrSkippedOnDate(effective.linkedTask, fallbackDate));
+          const at =
+            alarm.snoozedUntilDate || skipOnce
+              ? null
+              : effective.date
+                ? getDateForDueTask(effective.date, alarm.time, 2000)
+                : getNextDateForTime(alarm.time, 2000);
           if (at) {
             schedules.push({
               id: slotSeed,
@@ -1017,6 +1053,10 @@ export function collectMissedAndTodayInboxItems(params: {
   for (const alarm of params.alarms) {
     if (!alarm.enabled || !alarm.time) continue;
     if (alarm.snoozedUntilDate === todayStr && alarm.snoozedUntilTime) continue;
+    const effective = resolveEffectiveAlarmSchedule(alarm, params.tasks);
+    if (effective.linkedTask && (effective.linkedTask.completed || isTaskDoneOrSkippedOnDate(effective.linkedTask, todayStr))) {
+      continue;
+    }
     if (!doesAlarmMatchDate(alarm, todayStr, params.tasks)) continue;
 
     const [hh, mm] = alarm.time.split(':').map(Number);
@@ -1066,43 +1106,65 @@ export function collectMissedAndTodayInboxItems(params: {
   // 2. Unlinked Task Reminders due in the past 7 days that haven't been completed or logged
   for (const task of params.tasks) {
     if (task.completed || task.linkedAlarmId || !task.dueDate || !task.dueTime) continue;
-    const [y, m, d] = task.dueDate.split('-').map(Number);
     const [hh, mm] = task.dueTime.split(':').map(Number);
-    if ([y, m, d, hh, mm].some((n) => Number.isNaN(n))) continue;
+    if (Number.isNaN(hh) || Number.isNaN(mm)) continue;
+    const createdMs = new Date(task.createdAt).getTime();
 
-    const dueDt = new Date(y, m - 1, d, hh, mm, 0, 0);
-    const dueMs = dueDt.getTime();
-    if (dueMs < oneMinuteAgoMs && dueMs >= sevenDaysAgoMs) {
-      const minuteKey = `${task.dueDate}T${task.dueTime}`;
-      if (
-        task.lastNotifiedMinute === minuteKey ||
-        isMinuteKeyNearTarget(task.lastNotifiedMinute, task.dueDate, task.dueTime, 5)
-      ) {
-        continue;
+    const datesToCheck: string[] = [];
+    if (task.recurrence === 'Once') {
+      datesToCheck.push(task.dueDate);
+    } else {
+      for (let offset = 0; offset < 7; offset++) {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset, 12, 0, 0, 0);
+        const dateStr = toDateStr(d);
+        if (doesTaskMatchDate(task, dateStr)) {
+          datesToCheck.push(dateStr);
+        }
       }
-      if (
-        hasNearEntityMatch(
-          `task:${task.id}:`,
-          task.dueDate,
-          task.dueTime,
-          dueMs,
-          5 * 60_000
-        )
-      ) {
-        continue;
-      }
+    }
 
-      pushIfNew({
-        dedupeKey: `task:${task.id}:${minuteKey}`,
-        kind: 'reminder',
-        status: 'missed',
-        title: task.title,
-        body: task.notes || `Scheduled reminder (${task.dueDate} ${task.dueTime})`,
-        scheduledAt: dueDt.toISOString(),
-        createdAt: new Date().toISOString(),
-        read: false,
-        route: 'tasks',
-      });
+    for (const checkDateStr of datesToCheck) {
+      if (isTaskDoneOrSkippedOnDate(task, checkDateStr)) continue;
+      const [y, m, d] = checkDateStr.split('-').map(Number);
+      if ([y, m, d].some((n) => Number.isNaN(n))) continue;
+      const dueDt = new Date(y, m - 1, d, hh, mm, 0, 0);
+      const dueMs = dueDt.getTime();
+      if (
+        dueMs < oneMinuteAgoMs &&
+        dueMs >= sevenDaysAgoMs &&
+        (!Number.isNaN(createdMs) ? createdMs <= dueMs : true)
+      ) {
+        const minuteKey = `${checkDateStr}T${task.dueTime}`;
+        if (
+          task.lastNotifiedMinute === minuteKey ||
+          isMinuteKeyNearTarget(task.lastNotifiedMinute, checkDateStr, task.dueTime, 5)
+        ) {
+          continue;
+        }
+        if (
+          hasNearEntityMatch(
+            `task:${task.id}:`,
+            checkDateStr,
+            task.dueTime,
+            dueMs,
+            5 * 60_000
+          )
+        ) {
+          continue;
+        }
+
+        pushIfNew({
+          dedupeKey: `task:${task.id}:${minuteKey}`,
+          kind: 'reminder',
+          status: 'missed',
+          title: task.title,
+          body: task.notes || `Scheduled reminder (${checkDateStr} ${task.dueTime})`,
+          scheduledAt: dueDt.toISOString(),
+          createdAt: new Date().toISOString(),
+          read: false,
+          route: 'tasks',
+        });
+      }
     }
   }
 

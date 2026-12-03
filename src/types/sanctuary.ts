@@ -117,6 +117,8 @@ export interface TaskReminderItem {
   customRecurrenceMonthDays?: number[]; // 1..31
   completed: boolean;
   completedAt?: string;
+  completedDates?: string[]; // YYYY-MM-DD dates completed for recurring tasks
+  skippedMonthKeys?: string[]; // YYYY-MM months completed early for multi-date monthly tasks
   linkedAlarmId?: string;
   soundId?: string;
   soundName?: string;

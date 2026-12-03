@@ -34,7 +34,14 @@ import {
   getTodayStr,
   validateFutureDateTime,
 } from '../lib/dateUtils';
-import { doesTaskMatchDate, formatTaskRecurrenceLabel } from '../lib/taskRecurrence';
+import {
+  doesTaskMatchDate,
+  formatTaskRecurrenceLabel,
+  isMultiDayMonthlyTask,
+  isTaskCompletedOnDate,
+  isTaskDoneOrSkippedOnDate,
+  isTaskMonthSkipped,
+} from '../lib/taskRecurrence';
 import {
   formatHolidayTypeLabel,
   getIndianHolidaysForDate,
@@ -57,6 +64,7 @@ import {
   type EventCalmFormDraft,
 } from '../components/EventCalmFormFields';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { RecurringCompletionPromptModal } from '../components/RecurringCompletionPromptModal';
 import { stopSoundPreview } from '../lib/sound';
 import { ModernSelect } from '../components/ModernSelect';
 import { ModernDatePicker } from '../components/ModernDatePicker';
@@ -73,6 +81,11 @@ interface CalendarViewProps {
   onSaveEvent: (event: CalendarEventItem) => Promise<void>;
   onDeleteEvent: (id: string) => Promise<void>;
   onSaveTask: (task: TaskReminderItem) => Promise<void>;
+  onToggleTaskForDate?: (
+    task: TaskReminderItem,
+    dateStr: string,
+    options?: { scope?: 'date' | 'month'; forceDone?: boolean }
+  ) => Promise<TaskReminderItem>;
   onDeleteTask: (id: string) => Promise<void>;
   onCreateLinkedAlarm: (alarm: AlarmItem) => Promise<void>;
   onDeleteLinkedAlarm?: (alarmId: string) => Promise<void>;
@@ -103,6 +116,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onSaveEvent,
   onDeleteEvent,
   onSaveTask,
+  onToggleTaskForDate,
   onDeleteTask,
   onCreateLinkedAlarm,
   onDeleteLinkedAlarm,
@@ -155,6 +169,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   );
 
   const [pendingDelete, setPendingDelete] = useState<PendingDeleteTarget>(null);
+  const [monthlyPromptTask, setMonthlyPromptTask] = useState<TaskReminderItem | null>(null);
 
   const year = viewCursor.getFullYear();
   const month = viewCursor.getMonth();
@@ -762,6 +777,29 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               {/* Tasks & Smart Reminders */}
               {selectedAgenda.dayTasks.map((t) => {
                 const recLabel = formatTaskRecurrenceLabel(t);
+                const isRecurring = t.recurrence !== 'Once';
+                const doneOnDay = isTaskCompletedOnDate(t, selectedDate);
+                const skippedOnDay = isTaskMonthSkipped(t, selectedDate);
+                const isCheckedOnDay = t.completed || doneOnDay || skippedOnDay;
+
+                const handleCalendarTaskToggle = () => {
+                  if (!isCheckedOnDay && isMultiDayMonthlyTask(t)) {
+                    setMonthlyPromptTask(t);
+                    return;
+                  }
+                  if (onToggleTaskForDate) {
+                    void onToggleTaskForDate(t, selectedDate, {
+                      forceDone: !isCheckedOnDay,
+                    });
+                  } else {
+                    void onSaveTask({
+                      ...t,
+                      completed: !t.completed,
+                      completedAt: !t.completed ? new Date().toISOString() : undefined,
+                    });
+                  }
+                };
+
                 return (
                   <div
                     key={t.id}
@@ -770,17 +808,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     <div className="flex items-start gap-2.5 min-w-0 flex-1">
                       <button
                         type="button"
-                        onClick={() =>
-                          void onSaveTask({
-                            ...t,
-                            completed: !t.completed,
-                            completedAt: !t.completed ? new Date().toISOString() : undefined,
-                          })
+                        onClick={handleCalendarTaskToggle}
+                        aria-label={
+                          isCheckedOnDay
+                            ? `Reopen ${t.title} on ${selectedDate}`
+                            : `Mark ${t.title} complete on ${selectedDate}`
                         }
-                        aria-label={t.completed ? 'Mark incomplete' : 'Mark complete'}
                         className="min-w-[36px] min-h-[36px] -ml-1 -mt-1 flex items-center justify-center text-[#5B4D8A] dark:text-[#BEB4DC] shrink-0"
                       >
-                        {t.completed ? (
+                        {isCheckedOnDay ? (
                           <CheckCircle2 className="w-4 h-4 text-[#2E6B48] dark:text-[#9EC5AB]" />
                         ) : (
                           <Circle className="w-4 h-4" />
@@ -797,13 +833,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         </p>
                         <p
                           className={`text-sm font-medium mt-0.5 ${
-                            t.completed
+                            isCheckedOnDay
                               ? 'line-through text-[#5B6472] dark:text-[#98A2B3]'
                               : 'text-[#111827] dark:text-[#F1F3F6]'
                           }`}
                         >
                           {t.title}
                         </p>
+                        {isRecurring && isCheckedOnDay && !t.completed && (
+                          <p className="text-[11px] font-medium text-[#2E6B48] dark:text-[#9EC5AB] mt-0.5">
+                            {doneOnDay
+                              ? `Done on ${formatShortDate(selectedDate)}`
+                              : 'Skipped (completed earlier this month)'}
+                          </p>
+                        )}
                         {t.notes && (
                           <p className="text-xs text-[#5B6472] dark:text-[#98A2B3] mt-0.5">
                             {t.notes}
@@ -1120,6 +1163,23 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           }
         }}
         onCancel={() => setPendingDelete(null)}
+      />
+
+      <RecurringCompletionPromptModal
+        task={monthlyPromptTask}
+        dateStr={selectedDate}
+        onChooseScope={(scope) => {
+          const target = monthlyPromptTask;
+          setMonthlyPromptTask(null);
+          if (!target) return;
+          if (onToggleTaskForDate) {
+            void onToggleTaskForDate(target, selectedDate, {
+              scope,
+              forceDone: true,
+            });
+          }
+        }}
+        onCancel={() => setMonthlyPromptTask(null)}
       />
     </div>
   );

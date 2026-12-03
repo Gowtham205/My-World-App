@@ -537,7 +537,19 @@ export async function validateAndParseBackupFile(
   const tasks = asValidRecords<TaskReminderItem>(
     parsed.tasks,
     (item) => typeof item.title === 'string'
-  );
+  ).map((t) => ({
+    ...t,
+    completedDates: Array.isArray(t.completedDates)
+      ? t.completedDates.filter(
+          (d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)
+        )
+      : undefined,
+    skippedMonthKeys: Array.isArray(t.skippedMonthKeys)
+      ? t.skippedMonthKeys.filter(
+          (m): m is string => typeof m === 'string' && /^\d{4}-\d{2}$/.test(m)
+        )
+      : undefined,
+  }));
   const birthdays = asValidRecords<BirthdayEntry>(
     parsed.birthdays,
     (item) => typeof item.name === 'string' && typeof item.birthDate === 'string'

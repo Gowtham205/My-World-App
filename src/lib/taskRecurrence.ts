@@ -289,6 +289,86 @@ export function formatAlarmScheduleLabel(
   return 'Once';
 }
 
+export function isMultiDayMonthlyTask(task: TaskReminderItem): boolean {
+  return (
+    task.recurrence === 'Custom' &&
+    task.customRecurrenceUnit === 'monthly' &&
+    Array.isArray(task.customRecurrenceMonthDays) &&
+    task.customRecurrenceMonthDays.length > 1
+  );
+}
+
+export function isTaskCompletedOnDate(task: TaskReminderItem, dateStr: string): boolean {
+  if (!dateStr) return Boolean(task.completed);
+  if (task.recurrence === 'Once') return Boolean(task.completed);
+  if (task.completed) return true;
+  return Boolean(task.completedDates?.includes(dateStr));
+}
+
+export function isTaskMonthSkipped(task: TaskReminderItem, dateStr: string): boolean {
+  if (!dateStr || task.recurrence === 'Once') return false;
+  const monthKey = dateStr.slice(0, 7);
+  if (!monthKey) return false;
+  return Boolean(task.skippedMonthKeys?.includes(monthKey));
+}
+
+export function isTaskDoneOrSkippedOnDate(task: TaskReminderItem, dateStr: string): boolean {
+  return isTaskCompletedOnDate(task, dateStr) || isTaskMonthSkipped(task, dateStr);
+}
+
+export function toggleTaskCompletionForDate(
+  task: TaskReminderItem,
+  dateStr: string,
+  options?: { scope?: 'date' | 'month'; forceDone?: boolean }
+): TaskReminderItem {
+  const safeDateStr = dateStr || getTodayStr();
+  if (task.recurrence === 'Once') {
+    const nextCompleted =
+      options?.forceDone !== undefined ? options.forceDone : !task.completed;
+    return {
+      ...task,
+      completed: nextCompleted,
+      completedAt: nextCompleted ? new Date().toISOString() : undefined,
+    };
+  }
+
+  const prevDates = Array.isArray(task.completedDates) ? task.completedDates : [];
+  const prevMonths = Array.isArray(task.skippedMonthKeys) ? task.skippedMonthKeys : [];
+  const monthKey = safeDateStr.slice(0, 7);
+
+  const currentlyDoneOnDate = Boolean(task.completed) || prevDates.includes(safeDateStr);
+  const currentlySkippedMonth = monthKey ? prevMonths.includes(monthKey) : false;
+  const shouldMarkDone =
+    options?.forceDone !== undefined
+      ? options.forceDone
+      : !(currentlyDoneOnDate || currentlySkippedMonth);
+
+  if (shouldMarkDone) {
+    const nextDates = Array.from(new Set([...prevDates, safeDateStr])).sort();
+    const nextMonths =
+      options?.scope === 'month' && monthKey
+        ? Array.from(new Set([...prevMonths, monthKey])).sort()
+        : prevMonths;
+    return {
+      ...task,
+      completed: false,
+      completedAt: new Date().toISOString(),
+      completedDates: nextDates,
+      skippedMonthKeys: nextMonths.length > 0 ? nextMonths : undefined,
+    };
+  }
+
+  const nextDates = prevDates.filter((d) => d !== safeDateStr);
+  const nextMonths = monthKey ? prevMonths.filter((m) => m !== monthKey) : prevMonths;
+  return {
+    ...task,
+    completed: false,
+    completedAt: nextDates.length > 0 ? task.completedAt : undefined,
+    completedDates: nextDates.length > 0 ? nextDates : undefined,
+    skippedMonthKeys: nextMonths.length > 0 ? nextMonths : undefined,
+  };
+}
+
 export function getNextMatchingDateFromToday(params: {
   startDate: string;
   recurrence: RecurrencePattern;
@@ -296,6 +376,7 @@ export function getNextMatchingDateFromToday(params: {
   customRecurrenceDays?: number[];
   customRecurrenceMonthDays?: number[];
   afterDateStr?: string;
+  excludeTask?: TaskReminderItem;
 }): string | null {
   const {
     startDate,
@@ -304,6 +385,7 @@ export function getNextMatchingDateFromToday(params: {
     customRecurrenceDays,
     customRecurrenceMonthDays,
     afterDateStr,
+    excludeTask,
   } = params;
 
   const baseToday = getTodayStr();
@@ -334,7 +416,10 @@ export function getNextMatchingDateFromToday(params: {
 
   for (let i = 0; i < 400; i++) {
     const candidateStr = toDateStr(cursor);
-    if (doesTaskMatchDate(pseudoTask, candidateStr)) {
+    if (
+      doesTaskMatchDate(pseudoTask, candidateStr) &&
+      !(excludeTask && isTaskDoneOrSkippedOnDate(excludeTask, candidateStr))
+    ) {
       return candidateStr;
     }
     cursor.setDate(cursor.getDate() + 1);
@@ -343,11 +428,27 @@ export function getNextMatchingDateFromToday(params: {
   return null;
 }
 
+export function getNextActiveTaskDate(
+  task: TaskReminderItem,
+  afterDateStr?: string
+): string | null {
+  if (task.completed || task.recurrence === 'Once') return null;
+  return getNextMatchingDateFromToday({
+    startDate: task.dueDate || getTodayStr(),
+    recurrence: task.recurrence,
+    customRecurrenceUnit: task.customRecurrenceUnit,
+    customRecurrenceDays: task.customRecurrenceDays,
+    customRecurrenceMonthDays: task.customRecurrenceMonthDays,
+    afterDateStr: afterDateStr || getTodayStr(),
+    excludeTask: task,
+  });
+}
+
 export function getNextTaskOccurrenceDateTime(
   task: TaskReminderItem,
   minLeadMs = 2000
 ): Date | null {
-  if (!task.dueTime) return null;
+  if (task.completed || !task.dueTime) return null;
   const [hh, mm] = task.dueTime.split(':').map(Number);
   if (Number.isNaN(hh) || Number.isNaN(mm)) return null;
 
@@ -356,7 +457,7 @@ export function getNextTaskOccurrenceDateTime(
 
   for (let i = 0; i < 400; i++) {
     const candidateStr = toDateStr(cursor);
-    if (doesTaskMatchDate(task, candidateStr)) {
+    if (doesTaskMatchDate(task, candidateStr) && !isTaskDoneOrSkippedOnDate(task, candidateStr)) {
       const candidateDt = new Date(
         cursor.getFullYear(),
         cursor.getMonth(),
